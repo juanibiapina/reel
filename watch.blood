@@ -99,7 +99,7 @@ fn bar(mut v: ui.View<Msg>, s: App) {
 }
 
 fn watch(mut v: ui.View<Msg>, s: App) {
-    v.key(.Char { ch: ' ' }, ui.Mods {}, .TogglePlay)
+    v.key(.Space, ui.Mods {}, .TogglePlay)
     v.key(.Char { ch: 'f' }, ui.Mods {}, .ToggleFull)
     v.key(.Left, ui.Mods {}, .Seek(-s.settings.skip.to_f64()))
     v.key(.Right, ui.Mods {}, .Seek(s.settings.skip.to_f64()))

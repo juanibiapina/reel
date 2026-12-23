@@ -4,6 +4,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreVideo/CoreVideo.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -301,6 +302,68 @@ void reel_browser(const uint8_t *url, size_t len) {
 
 // Turns the main run loop once; a window does this by itself, the windowless preview must not forget.
 void reel_turn(void) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.004]]; }
+
+// The media keys, headphones and Control Center. macOS sends these to whichever app last said it
+// plays, so reel says so while a video is open. What was pressed waits here for the window loop.
+enum { PRESS_TOGGLE = 1, PRESS_PLAY, PRESS_PAUSE, PRESS_GO, PRESS_ON, PRESS_BACK };
+static int pressed;
+static double pressed_at;
+
+static MPRemoteCommandHandlerStatus press(int what, double at) {
+    pressed = what;
+    pressed_at = at;
+    reel_wake();
+    return MPRemoteCommandHandlerStatusSuccess;
+}
+
+static void hear_media_keys(void) {
+    static bool heard;
+    if (heard) return;
+    heard = true;
+    MPRemoteCommandCenter *c = MPRemoteCommandCenter.sharedCommandCenter;
+    [c.togglePlayPauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { (void)e; return press(PRESS_TOGGLE, 0); }];
+    [c.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { (void)e; return press(PRESS_PLAY, 0); }];
+    [c.pauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { (void)e; return press(PRESS_PAUSE, 0); }];
+    [c.nextTrackCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { (void)e; return press(PRESS_ON, 0); }];
+    [c.previousTrackCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { (void)e; return press(PRESS_BACK, 0); }];
+    [c.changePlaybackPositionCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) {
+        return press(PRESS_GO, ((MPChangePlaybackPositionCommandEvent *)e).positionTime);
+    }];
+}
+
+// 0 when nothing was pressed since the last call.
+uint64_t reel_pressed(double *at, size_t n) {
+    int what = pressed;
+    if (n > 0) at[0] = pressed_at;
+    pressed = 0;
+    return (uint64_t)what;
+}
+
+void reel_now_playing(const uint8_t *title, size_t title_len, const uint8_t *channel, size_t channel_len, double length, double at, uint64_t playing) {
+    @autoreleasepool {
+        hear_media_keys();
+        NSString *(^text)(const uint8_t *, size_t) = ^(const uint8_t *p, size_t n) {
+            return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
+        };
+        MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+        center.nowPlayingInfo = @{
+            MPMediaItemPropertyTitle: text(title, title_len),
+            MPMediaItemPropertyArtist: text(channel, channel_len),
+            MPMediaItemPropertyPlaybackDuration: @(length),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: @(at),
+            MPNowPlayingInfoPropertyPlaybackRate: @(playing ? 1.0 : 0.0),
+            MPNowPlayingInfoPropertyMediaType: @(MPNowPlayingInfoMediaTypeVideo),
+        };
+        center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
+    }
+}
+
+void reel_not_playing(void) {
+    @autoreleasepool {
+        MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+        MPNowPlayingInfoCenter.defaultCenter.playbackState = MPNowPlayingPlaybackStateStopped;
+    }
+}
 
 void reel_tick_drain(void) { char b[8]; while (read(tick_pipe[0], b, sizeof b) > 0) {} }
 

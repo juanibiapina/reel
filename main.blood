@@ -49,6 +49,8 @@ struct App {
     // Sent to the workers after each turn
     jobs: Vec<Job> = []
     marks: Marks = Marks {}
+    told: Told = Told {}
+    jumps: u64 = 0
     marked: bool = false
     forget: bool = false
 }
@@ -183,11 +185,11 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         }
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
         .Back => { if s.stage.full { s.flip() } else { s.close_video() } }
-        .SeekTo(part) => { s.report(); s.reported = s.play.duration * part; Av.seek(s.reported) }
-        .GoTo(t) => { s.report(); s.reported = t; Av.seek(t) }
+        .SeekTo(part) => { s.report(); s.reported = s.play.duration * part; s.jumps += 1; Av.seek(s.reported) }
+        .GoTo(t) => { s.report(); s.reported = t; s.jumps += 1; Av.seek(t) }
         .Volume(n) => { s.volume = n; Av.volume(n.to_f32() / 100.0) }
         .Reload => {} // the window loop reads the file
-        .Seek(by) => { s.report(); s.reported = (s.play.time + by).max(0.0); Av.seek(s.reported) }
+        .Seek(by) => { s.report(); s.reported = (s.play.time + by).max(0.0); s.jumps += 1; Av.seek(s.reported) }
     }
 }
 
@@ -276,6 +278,35 @@ fn App.mend(mut s: App) needs { Av } {
     }
 }
 
+/// Keeps macOS's media keys pointed at the open video, and does what they ask.
+fn App.media(mut s: App) needs { Av } {
+    let at: [f64; 1] = [0.0]
+    let pressed = Av.pressed(mut at)
+    let skip = s.settings.skip.to_f64()
+    let msg: Option<Msg> = match pressed {
+        1 => .Some(.TogglePlay)
+        2 => if s.play.playing { Option<Msg>.None } else { Option<Msg>.Some(.TogglePlay) }
+        3 => if s.play.playing { Option<Msg>.Some(.TogglePlay) } else { Option<Msg>.None }
+        4 => .Some(.GoTo(at[0]))
+        5 => .Some(.Seek(skip))
+        6 => .Some(.Seek(-skip))
+        _ => Option<Msg>.None
+    }
+    if move msg is .Some(what) && s.video.is_some() {
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        on(mut s, what, mut cmds)
+    }
+    let now = if s.video is .Some(v) && s.trouble.is_empty() {
+        Told { id: v.id.clone(), title: v.title.clone(), playing: s.play.playing, timed: s.play.duration > 0.0, jumps: s.jumps }
+    } else { Told {} }
+    if now == s.told { return }
+    if s.video is .Some(v) && !now.id.is_empty() {
+        let time = if s.reported > s.play.time { s.reported } else { s.play.time }
+        Av.now_playing(v.title, v.channel, s.play.duration, time, if now.playing { 1 } else { 0 })
+    } else { Av.not_playing() }
+    s.told = now
+}
+
 /// Hears one `reel COMMAND` out, does it, and answers.
 fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) needs { Av, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
     let caller = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return }
@@ -318,6 +349,7 @@ fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.
             if s.play.playing && s.play.over() { s.report(true); s.play.playing = false }
             if s.has_frame && s.play.time - s.reported >= 20.0 { s.report() }
         }
+        s.media()
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
         if show_frame(mut s, mut r) || s.stage.covering(s.now) { r.invalidate_all() }
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
@@ -383,4 +415,36 @@ test "a stream that dies is opened again once, from where it was" {
         s.mend()
         assert s.jobs.len() == 1 && !s.trouble.is_empty()
     }
+}
+
+/// Clicks at a place in the window, then presses a key, as a person would.
+fn after(mut s: App, x: f32, y: f32, key: ui.KeyIn) needs { Av } {
+    let w = ui.Scene.open<Msg>(256, s.size.w, s.size.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    for ev in [ui.Input.Down { x, y }, ui.Input.Up { x, y }, ui.Input.Key { key }] {
+        w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    }
+}
+
+test "the keys work, also after a click on the picture" {
+    provide { Av } {
+        let a = open_app()
+        after(mut a, 500.0, 300.0, .Space)
+        assert !a.play.playing
+        let b = open_app()
+        after(mut b, 500.0, 300.0, .Char { ch: 'f' })
+        assert b.stage.full && b.play.playing
+        let c = open_app()
+        after(mut c, 500.0, 300.0, .Right)
+        assert c.reported == 60.0
+        let d = open_app()
+        after(mut d, 500.0, 300.0, .Escape)
+        assert d.video.is_none()
+    }
+}
+
+fn open_app() -> App {
+    App { tick_fd: 0, video: .Some(Video { id: "dQw4w9WgXcQ" }), has_frame: true, play: Playback { playing: true, time: 50.0, duration: 600.0 } }
 }

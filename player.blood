@@ -14,6 +14,9 @@ extern service Av {
     fn tick_fd() -> i32 = "reel_tick_fd"
     fn tick_run(run: u64) = "reel_tick_run"
     fn tick_drain() = "reel_tick_drain"
+    fn pressed(mut at: [f64]) -> u64 = "reel_pressed"
+    fn now_playing(title: [u8], channel: [u8], length: f64, at: f64, playing: u64) = "reel_now_playing"
+    fn not_playing() = "reel_not_playing"
     fn undecorate() -> u64 = "reel_undecorate"
     fn turn() = "reel_turn"
     fn browser(url: [u8]) = "reel_browser"
@@ -45,3 +48,8 @@ fn Playback.refresh(mut p: Playback) needs { Av } {
 
 /// At the end, where play means from the start.
 fn Playback.over(p: Playback) -> bool { p.duration > 0.0 && p.time >= p.duration - 0.25 }
+
+/// What macOS was last told is playing. It counts the time itself, so it hears again only when
+/// something changes that it can't work out.
+@derive(Eq, Show)
+struct Told { id: str = "", title: str = "", playing: bool = false, timed: bool = false, jumps: u64 = 0 }

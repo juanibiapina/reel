@@ -14,6 +14,8 @@ YouTube in a quiet window: your account, no ads, one player. Written in [Blood](
 | ← → | back or on by `skip` seconds |
 | Esc | leave full screen, then the video |
 
+The play, next and previous media keys work too, as do headphones and Control Center.
+
 ## From the command line
 
 `reel` controls the open window, and opens it when needed. `reel help` lists the commands.

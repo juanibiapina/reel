@@ -14,7 +14,7 @@ Package {
         macos: Link {
             c_sources: ["mac/av.m"]
             c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AVFoundation", "AppKit", "CoreMedia", "CoreVideo", "QuartzCore", "VideoToolbox"]
+            frameworks: ["AVFoundation", "AppKit", "CoreMedia", "CoreVideo", "MediaPlayer", "QuartzCore", "VideoToolbox"]
         }
     }
 }
