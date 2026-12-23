@@ -6,9 +6,10 @@ const THUMB_H: u32 = 270
 
 @derive(Eq, Show)
 enum Job {
-    Load { turn: u64, feed: Feed, query: str }
-    Stream { id: str }
+    Load { turn: u64, feed: Feed, query: str, locale: Locale }
+    Stream { id: str, tool: Tool }
     SignIn
+    SignOut
     Began { id: str }
     Watched { id: str, from: u64, to: u64, length: u64 }
 }
@@ -16,7 +17,7 @@ enum Job {
 enum News {
     Videos { turn: u64, videos: Vec<Video> }
     Thumb { id: str, pixels: Vec<u8> }
-    Stream { id: str, url: str }
+    Stream { id: str, found: Found }
     Code { shown: str, url: str }
     SignedIn { saved: Saved }
     Failed { trouble: Trouble }
@@ -43,13 +44,12 @@ fn token_of(session: std.sync.Mutex<Session>) -> str needs { Net } fails { Troub
 
 fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
     match move job {
-        .Load { turn, feed, query } => {
-            let videos = load_feed(feed, query, token_of(session)?)?
-            tell(news, .Videos { turn, videos })
+        .Load { turn, feed, query, locale } => {
+            load_feed(feed, query, token_of(session)?, locale) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
         }
-        .Stream { id } => {
-            let url = stream_url(id)?
-            tell(news, .Stream { id, url })
+        .Stream { id, tool } => {
+            let found = find_stream(id, tool)?
+            tell(news, .Stream { id, found })
         }
         .SignIn => {
             let code = ask_code()?
@@ -60,7 +60,9 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
                 let got = session.with { mut s => try redeem(code, mut s) }
                 if got? is .Some(saved) { tell(news, .SignedIn { saved }); return }
             }
+            fail .Expired
         }
+        .SignOut => session.with { mut s => s = Session {} }
         .Began { id } => {
             let token = token_of(session)?
             if token.is_empty() { return }

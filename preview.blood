@@ -41,16 +41,17 @@ fn shoot_playing(mut s: App, path: str) needs { ui.WindowHost, ui.MacUnsafeHost,
     let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(path) }
 }
 
-fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, Net, std.sys.Stdio, std.sys.Process } {
-    let found = load_feed(.Search, words, "") catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
+fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, Net, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let found: Vec<Video> = []
+    load_feed(.Search, words, "", Locale {}) { move page => for v in page { found.push(v.clone()) } } catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
     let videos: Vec<Video> = []
     for i in 0..std.num.min(found.len(), 12) { videos.push(found[i].clone()) }
     let list = App { tick_fd: Av.tick_fd(), videos: videos.clone(), feed: .Search, query: words.clone() }
     shoot(mut list, "${dir}/browse.png")
     let one = App { tick_fd: Av.tick_fd(), videos: [videos[0].clone()], video: .Some(videos[0].clone()), play: Playback { playing: true, time: 1352.0, duration: 3948.0 } }
     shoot(mut one, "${dir}/watch.png")
-    let url = stream_url(videos[0].id) catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
-    let _ = Av.open(url)
+    let found_stream = find_stream(videos[0].id, Tool { path: Settings {}.yt_dlp, home: std.sys.Env.var("HOME") ?? "" }) catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
+    let _ = Av.open(found_stream.url)
     Av.volume(0.0)
     let began = std.perf.now_ns()
     shoot_playing(mut one, "${dir}/playing.png")
@@ -58,5 +59,15 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
     Av.close()
     let code = ask_code() catch { t => { std.sys.Stdio.eprintln("sign in: ${t.text()}"); return 1 } }
     std.sys.Stdio.eprintln("sign in: a code of ${code.shown.len()} characters for ${code.url}")
+    0
+}
+
+/// `reel --parse FILE`: the videos reel sees in a saved YouTube answer.
+fn parse_file(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return 1 }
+    let seen: Set<str> = Set.new()
+    let (videos, next) = read_page(bytes, mut seen) catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
+    for v in videos { print("${v.id}\t${v.length}\t${v.channel}\t${v.detail}\t${v.title}\n") }
+    if !next.is_empty() { std.sys.Stdio.eprintln("there is a next page") }
     0
 }

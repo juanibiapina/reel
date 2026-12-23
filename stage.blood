@@ -3,11 +3,8 @@
 /// covers the place it left, so neither end of the trip has a seam.
 namespace reel
 
-/// Critically damped: it arrives and stops. Coming back is a little quicker than going.
-const GROW: ui.motion.Token = ui.motion.Token {
-    enter: ui.motion.Spring { duration: 0.52, bounce: 0.0 }
-    exit: ui.motion.Spring { duration: 0.44, bounce: 0.0 }
-}
+/// Critically damped: it arrives and stops.
+fn settling(ms: u64) -> ui.motion.Spring { ui.motion.Spring { duration: ms.to_f32() / 1000.0, bounce: 0.0 } }
 
 @derive(Copy, Eq, Show)
 struct Rect { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
@@ -38,11 +35,10 @@ struct Stage {
 /// True while the display is covered, from the first frame out to the last frame back.
 fn Stage.covering(s: Stage, now: u64) -> bool { s.full || s.grow.is_active(now) }
 
-fn Stage.toggle(mut s: Stage, now: u64) needs { Av } {
+fn Stage.toggle(mut s: Stage, now: u64, open_ms: u64, close_ms: u64) needs { Av } {
     if !s.covering(now) { s.measure() }
     s.full = !s.full
-    let spring = if s.full { GROW.enter } else { GROW.exit }
-    s.grow.retarget(if s.full { 1.0 } else { 0.0 }, .Spring(spring), now, 0.0002)
+    s.grow.retarget(if s.full { 1.0 } else { 0.0 }, .Spring(settling(if s.full { open_ms } else { close_ms })), now, 0.0002)
 }
 
 fn Stage.measure(mut s: Stage) needs { Av } {

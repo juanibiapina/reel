@@ -9,15 +9,18 @@ shareable extern service Net {
 }
 
 @derive(Copy, Eq, Show)
-enum Trouble { Offline, Refused { status: u64 }, Unreadable, NoStream, SignedOut }
+enum Trouble { Offline, Refused { status: u64 }, Unreadable, NoStream, Gone, NoTool, SignedOut, Expired }
 
 fn Trouble.text(t: Trouble) -> str {
     match t {
         .Offline => "YouTube can't be reached."
         .Refused { status } => "YouTube answered with an error (${status})."
         .Unreadable => "YouTube answered in a way reel doesn't understand."
-        .NoStream => "This video can't be played."
+        .NoStream => "This video can't be played. If others fail too, update yt-dlp."
+        .Gone => "YouTube won't play this video here."
+        .NoTool => "yt-dlp isn't installed, or the yt_dlp setting is wrong."
         .SignedOut => "Sign in to see this."
+        .Expired => "The code ran out before it was entered. Sign in again for a new one."
     }
 }
 

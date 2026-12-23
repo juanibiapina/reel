@@ -1,0 +1,201 @@
+/// `reel COMMAND`: the same program, talking to the open window over a private socket. A command
+/// goes over as its words, one a line; the answer is `ok` or `no` on a line, then text.
+namespace reel
+
+const HELP: str = """
+reel controls the reel app, and opens it when it isn't running.
+
+  reel open URL|ID          play a video
+  reel search WORDS...      show what a search finds
+  reel show PAGE            home, subscriptions or history
+  reel list                 the videos on the page, one a line: id, length, channel, title
+  reel play | pause | toggle
+  reel seek +30 | -30 | 1:23
+  reel full [on|off]        full screen
+  reel volume 0-100         until the app quits; the settings file holds the lasting one
+  reel back                 leave full screen, then the video
+  reel status [--json]
+  reel signin | signout
+  reel settings             the settings in effect, and what is wrong with the file
+  reel reload               read the settings file again
+  reel quit
+"""
+
+fn socket_path() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/Library/Caches/com.juanibiapina.reel.sock" }
+
+@derive(std.Json)
+struct Status {
+    state: str
+    page: str
+    videos: u64
+    id: str
+    title: str
+    channel: str
+    time: u64
+    duration: u64
+    full: bool
+    volume: u64
+    frames: u64
+    signed_in: bool
+    code: str
+    trouble: str
+}
+
+fn status_of(s: App) -> Status {
+    let v = s.video.clone() ?? Video { id: "" }
+    Status {
+        state: if s.video.is_none() { if s.loading { "loading" } else { "browsing" } }
+            else if !s.trouble.is_empty() { "failed" }
+            else if !s.has_frame { "loading" }
+            else if s.play.playing { "playing" } else { "paused" }
+        page: s.feed.name()
+        videos: s.videos.len()
+        id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
+        time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
+        full: s.stage.full, volume: s.volume, frames: s.frames
+        signed_in: s.signed_in, code: s.code.clone(), trouble: s.trouble.clone()
+    }
+}
+
+fn Status.text(t: Status) -> str {
+    let who = if t.signed_in { "signed in" } else { "not signed in" }
+    let what = if t.id.is_empty() { "${t.state} · ${t.page} · ${t.videos} videos" }
+        else { "${t.state} · ${clock(t.time.to_f64())} of ${clock(t.duration.to_f64())}${if t.full { " · full screen" } else { "" }}${if t.title.is_empty() { "" } else { "\n${joined(t.title, t.channel)}" }}\nhttps://youtu.be/${t.id}" }
+    let more = if !t.code.is_empty() { "\nenter ${t.code} at https://www.google.com/device" } else if !t.trouble.is_empty() { "\n${t.trouble}" } else { "" }
+    "${what}\n${who}${more}\n"
+}
+
+/// The video id in a link, or the id itself.
+fn video_id(s: str) -> Option<str> {
+    let marks = ["v=", "youtu.be/", "/shorts/", "/live/", "/embed/"]
+    let from: u64 = 0
+    let linked = false
+    for m in marks {
+        if linked || !s.contains(m) { continue }
+        from = (s.find(m) ?? 0) + m.len()
+        linked = true
+    }
+    if (!linked && s.len() != 11) || s.len() < from + 11 { return .None }
+    let id = s[from..from + 11]
+    for i in 0..11u64 {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !ok { return .None }
+    }
+    .Some(id.clone())
+}
+
+/// `+30`, `-30`, `90`, `1:23` or `1:02:03`, as the second to go to.
+fn seek_target(s: str, now: f64) -> Option<f64> {
+    if s.is_empty() { return .None }
+    let sign = s.byte(0)
+    let body = if sign == '+' || sign == '-' { s[1..s.len()].clone() } else { s.clone() }
+    let total: u64 = 0
+    for part in body.split(":") { total = total * 60 + (std.num.parse_u64(part) catch { _ => return .None }) }
+    let t = total.to_f64()
+    .Some(if sign == '+' { now + t } else if sign == '-' { (now - t).max(0.0) } else { t })
+}
+
+enum Answer { Do(Msg), Say(str), No(str) }
+
+/// What a command means for the app as it is now.
+fn understand(s: App, words: Vec<str>) -> Answer {
+    let verb = words[0]
+    let rest = if words.len() > 1 { std.text.join(words.slice(1, words.len()), " ") } else { "" }
+    let watching = s.video.is_some()
+    let idle = Answer.No("Nothing is playing.")
+    match verb {
+        "status" => .Say(if rest == "--json" { "${std.json.encode(status_of(s))}\n" } else { status_of(s).text() })
+        "open" => match video_id(rest) { .Some(id) => .Do(.Open(Video { id })), .None => .No("That isn't a YouTube link or video id.") }
+        "search" => if rest.trim().is_empty() { .No("Search for what?") } else { .Do(.Search(rest)) }
+        "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => .No("Show home, subscriptions or history.") }
+        "list" => {
+            let out = ""
+            for v in s.videos { out.push("${v.id}\t${v.length}\t${v.channel}\t${v.title}\n") }
+            .Say(out)
+        }
+        "play" => if !watching { idle } else if s.play.playing { .Say("") } else { .Do(.TogglePlay) }
+        "pause" => if !watching { idle } else if s.play.playing { .Do(.TogglePlay) } else { .Say("") }
+        "toggle" => if watching { .Do(.TogglePlay) } else { idle }
+        "seek" => if !watching { idle } else { match seek_target(rest, s.play.time) { .Some(t) => .Do(.GoTo(t)), .None => .No("Seek to a time such as 1:23, or by +30 or -30.") } }
+        "full" => if !watching { idle } else if (rest == "on" && s.stage.full) || (rest == "off" && !s.stage.full) { .Say("") }
+            else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.ToggleFull) } else { .No("Full screen is on or off.") }
+        "volume" => {
+            let n = std.num.parse_u64(rest) catch { _ => 101 }
+            if n > 100 { .No("Volume goes from 0 to 100.") } else { .Do(.Volume(n)) }
+        }
+        "back" => if watching { .Do(.Back) } else { idle }
+        "signin" => .Do(.SignIn)
+        "signout" => .Do(.SignOut)
+        "reload" => .Do(.Reload)
+        "quit" => .Do(.Quit)
+        _ => .No("reel has no command ${verb}. Try reel help.")
+    }
+}
+
+fn read_all(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    while std.sys.Net.recv(fd, mut b)? > 0 {}
+    b.to_str() ?? ""
+}
+
+/// Sends a command to the open window. `None` when there is no window to hear it.
+fn ask(words: Vec<str>) -> Option<str> needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
+    let fd = std.sys.Unix.connect(socket_path()) catch { _ => return .None }
+    let said = try {
+        std.sys.Net.send(fd, std.bytes.of_str(std.text.join(words, "\n")))?
+        std.sys.Net.shutdown_write(fd)?
+        read_all(fd)?
+    } catch { std.sys.IoError { .. } => "" }
+    std.sys.Net.close_quiet(move fd)
+    if said.is_empty() { .None } else { .Some(said) }
+}
+
+/// Runs `reel COMMAND` and returns its exit status.
+fn command(words: Vec<str>) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let verb = words[0]
+    if verb == "help" || verb == "--help" || verb == "-h" { print(HELP); return 0 }
+    if verb == "settings" {
+        let s = load_settings()
+        print("# ${settings_path()}\n${s.text().trim()}\n")
+        for p in s.problems { std.sys.Stdio.eprintln("reel: ${p}") }
+        return if s.problems.is_empty() { 0 } else { 1 }
+    }
+    let said = ask(words)
+    if said is .None {
+        if verb == "status" || verb == "quit" { std.sys.Stdio.eprintln("reel isn't running."); return if verb == "quit" { 0 } else { 1 } }
+        let start = std.sys.command("/usr/bin/open")
+        for a in ["-g", "-b", "com.juanibiapina.reel"] { start.args.push(a.clone()) }
+        std.sys.Process.run(start) catch { _ => { std.sys.Stdio.eprintln("reel can't be opened."); return 1 } }
+        for _ in 0..50u64 {
+            std.sys.Clock.sleep(std.time.millis(100))
+            said = ask(words)
+            if said is .Some(_) { break }
+        }
+    }
+    let .Some(answer) = said else { std.sys.Stdio.eprintln("reel doesn't answer."); return 1 }
+    let cut = answer.find("\n") ?? answer.len()
+    let text = if cut < answer.len() { answer[cut + 1..answer.len()] } else { "" }
+    if answer[0..cut] == "ok" { print(text); 0 } else { std.sys.Stdio.eprintln("reel: ${text}"); 1 }
+}
+
+fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(text)) catch { std.sys.IoError { .. } => {} } }
+
+test "links and ids name a video" {
+    let id = Option<str>.Some("dQw4w9WgXcQ")
+    for s in ["dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3", "https://youtu.be/dQw4w9WgXcQ?si=x", "https://youtube.com/shorts/dQw4w9WgXcQ"] { assert video_id(s) == id }
+    for s in ["", "hello", "https://youtu.be/short", "dQw4w9WgXc!"] { assert video_id(s).is_none() }
+}
+
+test "seeking takes steps and times" {
+    assert seek_target("+30", 10.0) == .Some(40.0) && seek_target("-30", 10.0) == .Some(0.0)
+    assert seek_target("1:23", 0.0) == .Some(83.0) && seek_target("1:02:03", 0.0) == .Some(3723.0)
+    assert seek_target("soon", 0.0).is_none() && seek_target("+", 0.0).is_none()
+}
+
+test "commands that need a video say so" {
+    let s = App { tick_fd: 0 }
+    for verb in ["play", "pause", "toggle", "full", "back"] { assert understand(s, [verb.clone()]) is .No(_) }
+    assert understand(s, ["search", "two", "words"]) is .Do(.Search(q)) && q == "two words"
+    assert understand(s, ["volume", "101"]) is .No(_) && understand(s, ["dance"]) is .No(_)
+}

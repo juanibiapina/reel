@@ -1,5 +1,6 @@
 // The part of reel that has to speak Objective-C: AVPlayer decodes, and hands Blood one BGRA pixel
-// buffer per new frame. Everything runs on the main thread.
+// buffer per new frame. Everything runs on the main thread, which belongs to Blood: no pool empties behind these
+// calls, so each one that touches Objective-C brings its own.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreVideo/CoreVideo.h>
@@ -11,6 +12,7 @@
 static AVPlayer *player;
 static AVPlayerItemVideoOutput *output;
 static CVPixelBufferRef held;
+static double max_lines;
 
 static void drop_held(void) {
     if (held) { CVPixelBufferRelease(held); held = NULL; }
@@ -28,6 +30,7 @@ uint64_t reel_open(const uint8_t *url, size_t len) {
         }];
         AVPlayerItem *item = [AVPlayerItem playerItemWithURL:u];
         [item addOutput:output];
+        if (max_lines > 0) item.preferredMaximumResolution = CGSizeMake(max_lines * 4, max_lines);
         if (!player) {
             player = [AVPlayer new];
             player.preventsDisplaySleepDuringVideoPlayback = YES;
@@ -46,29 +49,49 @@ void reel_close(void) {
     }
 }
 
-void reel_play(uint64_t on) { if (on) [player play]; else [player pause]; }
+void reel_play(uint64_t on) {
+    @autoreleasepool {
+        if (on) [player play]; else [player pause];
+    }
+}
 
-void reel_volume(float v) { player.volume = v; }
+void reel_volume(float v) {
+    @autoreleasepool {
+        player.volume = v;
+    }
+}
+
+// Takes effect at once, and for every video after.
+void reel_max_lines(double lines) {
+    @autoreleasepool {
+        max_lines = lines;
+        player.currentItem.preferredMaximumResolution = lines > 0 ? CGSizeMake(lines * 4, lines) : CGSizeZero;
+    }
+}
 
 void reel_seek(double seconds) {
-    CMTime t = CMTimeMakeWithSeconds(seconds < 0 ? 0 : seconds, 600);
-    CMTime slack = CMTimeMakeWithSeconds(0.1, 600);
-    [player seekToTime:t toleranceBefore:slack toleranceAfter:slack];
+    @autoreleasepool {
+        CMTime t = CMTimeMakeWithSeconds(seconds < 0 ? 0 : seconds, 600);
+        CMTime slack = CMTimeMakeWithSeconds(0.1, 600);
+        [player seekToTime:t toleranceBefore:slack toleranceAfter:slack];
+    }
 }
 
 // time, duration, waiting (1 while buffering), failed, width, height
 void reel_state(double *out, size_t n) {
-    if (n < 6) return;
-    AVPlayerItem *item = player.currentItem;
-    double t = item ? CMTimeGetSeconds(item.currentTime) : 0;
-    double d = item ? CMTimeGetSeconds(item.duration) : 0;
-    CGSize size = item ? item.presentationSize : CGSizeZero;
-    out[0] = isfinite(t) ? t : 0;
-    out[1] = isfinite(d) ? d : 0;
-    out[2] = item && player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
-    out[3] = item && item.status == AVPlayerItemStatusFailed;
-    out[4] = size.width;
-    out[5] = size.height;
+    @autoreleasepool {
+        if (n < 6) return;
+        AVPlayerItem *item = player.currentItem;
+        double t = item ? CMTimeGetSeconds(item.currentTime) : 0;
+        double d = item ? CMTimeGetSeconds(item.duration) : 0;
+        CGSize size = item ? item.presentationSize : CGSizeZero;
+        out[0] = isfinite(t) ? t : 0;
+        out[1] = isfinite(d) ? d : 0;
+        out[2] = item && player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
+        out[3] = item && item.status == AVPlayerItemStatusFailed;
+        out[4] = size.width;
+        out[5] = size.height;
+    }
 }
 
 // The newest frame due on screen, or 0 when it is still the last one. Valid until the next call.
@@ -87,16 +110,18 @@ uint64_t reel_frame(void) {
 
 // The titled window's content rect, then its screen's frame, in AppKit screen points.
 uint64_t reel_geometry(double *out, size_t n) {
-    if (n < 8) return 0;
-    for (NSWindow *w in NSApp.windows) {
-        if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible || !w.screen) continue;
-        NSRect c = [w contentRectForFrameRect:w.frame], s = w.screen.frame;
-        double v[8] = {c.origin.x, c.origin.y, c.size.width, c.size.height,
-                       s.origin.x, s.origin.y, s.size.width, s.size.height};
-        memcpy(out, v, sizeof v);
-        return 1;
+    @autoreleasepool {
+        if (n < 8) return 0;
+        for (NSWindow *w in NSApp.windows) {
+            if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible || !w.screen) continue;
+            NSRect c = [w contentRectForFrameRect:w.frame], s = w.screen.frame;
+            double v[8] = {c.origin.x, c.origin.y, c.size.width, c.size.height,
+                           s.origin.x, s.origin.y, s.size.width, s.size.height};
+            memcpy(out, v, sizeof v);
+            return 1;
+        }
+        return 0;
     }
-    return 0;
 }
 
 // One byte arrives on the returned descriptor at every refresh of the window's display while the
@@ -125,16 +150,18 @@ int32_t reel_tick_fd(void) {
 }
 
 void reel_tick_run(uint64_t run) {
-    if (!tick_link && run) {
-        for (NSWindow *w in NSApp.windows) {
-            if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible) continue;
-            tick_link = [w displayLinkWithTarget:ticker selector:@selector(tick:)];
-            tick_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
-            [tick_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-            break;
+    @autoreleasepool {
+        if (!tick_link && run) {
+            for (NSWindow *w in NSApp.windows) {
+                if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible) continue;
+                tick_link = [w displayLinkWithTarget:ticker selector:@selector(tick:)];
+                tick_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+                [tick_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+                break;
+            }
         }
+        tick_link.paused = run == 0;
     }
-    tick_link.paused = run == 0;
 }
 
 // Wakes the window loop from any thread.

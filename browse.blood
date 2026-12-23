@@ -99,12 +99,17 @@ fn note(mut v: ui.View<Msg>, big: str, small: str) {
     }
 }
 
+fn waiting(mut v: ui.View<Msg>) {
+    v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 22.0, ink(0.6)) }
+}
+
 fn browse(mut v: ui.View<Msg>, s: App) {
     v.col("browse", ui.Box { h: .Fill }) { mut v =>
         head(mut v, s)
-        if !s.code.is_empty() { note(mut v, s.code, "Enter this code on the page that opened in your browser.") }
+        if s.asking && s.code.is_empty() { waiting(mut v) }
+        else if s.asking { note(mut v, s.code, "Enter this code on the page that opened in your browser.") }
         else if !s.trouble.is_empty() { note(mut v, "", s.trouble) }
-        else if s.loading { v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 22.0, ink(0.6)) } }
+        else if s.loading { waiting(mut v) }
         else if s.videos.is_empty() { note(mut v, "", if s.signed_in { "Nothing here." } else { "Search for something, or sign in to see your own YouTube." }) }
         else { grid(mut v, s) }
     }

@@ -6,6 +6,7 @@ extern service Av {
     fn close() = "reel_close"
     fn play(on: u64) = "reel_play"
     fn volume(v: f32) = "reel_volume"
+    fn max_lines(lines: f64) = "reel_max_lines"
     fn seek(seconds: f64) = "reel_seek"
     fn state(mut out: [f64]) = "reel_state"
     fn frame() -> u64 = "reel_frame"
@@ -37,3 +38,6 @@ fn Playback.refresh(mut p: Playback) needs { Av } {
     p.failed = raw[3] > 0.0
     if raw[4] > 0.0 && raw[5] > 0.0 { p.aspect = (raw[4] / raw[5]).to_f32() }
 }
+
+/// At the end, where play means from the start.
+fn Playback.over(p: Playback) -> bool { p.duration > 0.0 && p.time >= p.duration - 0.25 }

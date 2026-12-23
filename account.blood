@@ -71,7 +71,7 @@ fn redeem(c: Code, mut session: Session) -> Option<Saved> needs { Net } fails { 
     let body = """
 {"client_id":${quoted(c.client)},"client_secret":${quoted(c.secret)},"code":${quoted(c.device)},"grant_type":"http://oauth.net/grant_type/device/1.0"}
 """
-    let answer = fetch("${OAUTH}token", body) catch { Trouble.Refused { .. } => return .None, _ => ? }
+    let answer = fetch("${OAUTH}token", body) catch { Trouble.Refused { .. } => return .None, Trouble.Offline => return .None, _ => ? }
     let refresh = json_text(answer, "refresh_token")
     if refresh.is_empty() { return .None }
     let saved = Saved { client: c.client.clone(), secret: c.secret.clone(), refresh }
