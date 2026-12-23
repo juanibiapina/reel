@@ -101,17 +101,17 @@ fn App.load(mut s: App, feed: Feed) {
 }
 
 /// Tells YouTube what was watched since the last time, so history and resume stay right.
-fn App.report(mut s: App) {
+fn App.report(mut s: App, last: bool = false) {
     let from = s.reported
     let to = s.play.time
     if to - from >= 1.0 && to - from < 60.0 && s.video is .Some(video) {
-        s.jobs.push(.Watched { id: video.id.clone(), from: from.to_u64(), to: to.to_u64(), length: s.play.duration.to_u64() })
+        s.jobs.push(.Watched { id: video.id.clone(), from, to, length: s.play.duration, last })
     }
     s.reported = to
 }
 
 fn App.close_video(mut s: App) needs { Av } {
-    s.report()
+    s.report(true)
     Av.close()
     s.video = .None
     s.trouble = ""
@@ -134,7 +134,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Tick => Av.tick_drain()
         .Called => s.called = true
         .Resized { w, h } => { s.size.w = w; s.size.h = h }
-        .Quit => { s.report(); cmds.quit() }
+        .Quit => { s.report(true); cmds.quit() }
         .Show(feed) => {
             if s.video.is_some() { s.close_video() }
             if !(feed is .Search && s.query.trim().is_empty()) { s.load(feed) }
@@ -150,7 +150,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; s.videos.clear(); s.load(.Home) }
         .Open(video) => {
             if s.video.is_some() { s.close_video() }
-            s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() } })
+            s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() }, named: !video.title.is_empty(), max_height: s.settings.max_height })
             s.jobs.push(.Began { id: video.id.clone() })
             s.play = Playback { playing: true }
             s.reported = 0.0
@@ -177,9 +177,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
     }
 }
 
-const KEY: str = "com.juanibiapina.reel"
-
-fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std.sync.Channel<str>) needs { Av, ui.WindowHost, ui.desktop.CredentialHost } {
+fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std.sync.Channel<str>) needs { Av, Net, ui.WindowHost } {
     match move item {
         .Videos { turn, videos } => {
             if turn != s.turn { return }
@@ -201,7 +199,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std
         }
         .Stream { id, found } => {
             if s.video is .Some(video) && video.id == id {
-                s.video = .Some(Video { title: found.title.clone(), channel: found.channel.clone(), ..video.clone() })
+                if !found.title.is_empty() { s.video = .Some(Video { title: found.title.clone(), channel: found.channel.clone(), ..video.clone() }) }
                 if Av.open(found.url) == 0 { s.trouble = Trouble.NoStream.text() } else if !s.play.playing { Av.play(0) }
                 Av.volume(s.volume.to_f32() / 100.0)
             }
@@ -211,8 +209,8 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std
             s.code = ""
             s.signed_in = true
             s.load(.Home)
-            ui.desktop.CredentialHost.set(KEY, "account", std.bytes.of_str(std.json.encode(saved))) catch {
-                _ => s.trouble = "Signed in, but the Keychain refused to keep it, so reel will ask again next time."
+            if Net.keep(account_path(s.home), std.bytes.of_str(std.json.encode(saved))) == 0 {
+                s.trouble = "Signed in, but the account can't be saved, so reel will ask again next time."
             }
         }
         .Failed { trouble } => {
@@ -227,10 +225,16 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std
     r.invalidate_all()
 }
 
-fn saved_account() -> Option<Saved> needs { ui.desktop.CredentialHost } {
-    let bytes = ui.desktop.CredentialHost.get(KEY, "account") catch { _ => return .None }
-    let text = std.text.from_utf8(bytes) catch { _ => return .None }
-    try { Option<Saved>.Some(std.json.decode<Saved>(text)?) } catch { std.json.Bad { .. } => Option<Saved>.None }
+/// The token lives in a file only this user can read. The Keychain ties an item to one build of the
+/// app, and would stop every update of reel at a permission dialog.
+fn account_path(home: str) -> str { "${home}/Library/Application Support/reel/account.json" }
+
+fn saved_account(home: str) -> Option<Saved> needs { std.sys.Fs } {
+    try { Option<Saved>.Some(std.json.decode<Saved>(std.sys.Fs.read_text(account_path(home))?)?) } catch {
+        std.sys.IoError { .. } => Option<Saved>.None
+        std.Malformed { .. } => Option<Saved>.None
+        std.json.Bad { .. } => Option<Saved>.None
+    }
 }
 
 /// Hands both windows the newest decoded frame; false when it is still the last one.
@@ -255,7 +259,7 @@ fn App.mend(mut s: App) needs { Av } {
         s.retried = true
         s.resume = s.reported
         Av.close()
-        s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() } })
+        s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() }, named: !video.title.is_empty(), max_height: s.settings.max_height })
     }
 }
 
@@ -281,7 +285,7 @@ fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) 
     r.invalidate_all()
 }
 
-fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.CredentialHost } {
+fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in }
     s.apply(load_settings())
     if signed_in { s.load(s.settings.start) }
@@ -289,12 +293,12 @@ fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.
     defer r.close()
     while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }) {
         s.now = r.now_ns()
-        if s.forget { s.forget = false; ui.desktop.CredentialHost.delete(KEY, "account") catch { _ => {} } }
+        if s.forget { s.forget = false; std.sys.Fs.remove(account_path(s.home)) catch { std.sys.IoError { .. } => {} } }
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item, thumbs) }
         if s.video.is_some() {
             s.play.refresh()
             s.mend()
-            if s.play.playing && s.play.over() { s.report(); s.play.playing = false }
+            if s.play.playing && s.play.over() { s.report(true); s.play.playing = false }
             if s.play.time - s.reported >= 20.0 { s.report() }
         }
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
@@ -307,25 +311,28 @@ fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.KeychainSys, ui.desktop.CredentialHost.Live, Av, Net } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, Av, Net } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "--preview" { return preview(args[1], args[2]) }
         if args.len() == 2 && args[0] == "--parse" { return parse_file(args[1]) }
+        if args.len() == 3 && args[0] == "--save" { return save_answer(args[1], args[2]) }
+        if args.len() == 2 && args[0] == "--stream" { return try_stream(args[1]) }
         if args.len() > 0 { return command(args) }
         // One window is enough: a second launch leaves the first in charge.
         if ask(["status"]) is .Some(_) { return 0 }
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
         let listener = std.sys.Unix.listen(socket_path(), 8) catch { std.sys.IoError { .. } => return 1 }
-        let account = saved_account()
+        let account = saved_account(std.sys.Env.var("HOME") ?? "")
         let jobs = std.sync.Channel.new<Job>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
         let signed_in = account.is_some()
         let session = std.sync.Mutex.new(Session { saved: account })
+        let script = std.sync.Mutex.new(Script {})
         scope {
-            let a = fork { work(jobs, news, session) }
-            let b = fork { work(jobs, news, session) }
-            let c = fork { work(jobs, news, session) }
+            let a = fork { work(jobs, news, session, script) }
+            let b = fork { work(jobs, news, session, script) }
+            let c = fork { work(jobs, news, session, script) }
             let d = fork { work_thumbs(thumbs, news) }
             let e = fork { work_thumbs(thumbs, news) }
             let f = fork { work_thumbs(thumbs, news) }
@@ -345,6 +352,7 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)
         let _ = std.sync.Mutex.into_inner(move session)
+        let _ = std.sync.Mutex.into_inner(move script)
         0
     }
 }

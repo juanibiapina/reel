@@ -1,11 +1,11 @@
 /// Signing in with a code, the way a TV does: YouTube shows the code's page in the browser, and the
-/// password never comes near this app. What is kept is a token, in the Keychain.
+/// password never comes near this app. What is kept is a token, in a private file.
 namespace reel
 
 const OAUTH: str = "https://www.youtube.com/o/oauth2/"
 const SCOPE: str = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content"
 
-/// What the Keychain holds: the TV app's own client, and the token that outlives the hour.
+/// What is kept: the TV app's own client, and the token that outlives the hour.
 @derive(Eq, std.Json)
 struct Saved { client: str, secret: str, refresh: str }
 
@@ -18,7 +18,7 @@ struct Session {
     track: Tracking = Tracking {}
 }
 
-struct Tracking { id: str = "", nonce: str = "", play: str = "", watch: str = "" }
+struct Tracking { id: str = "", nonce: str = "", play: str = "", watch: str = "", began_ns: u64 = 0 }
 
 fn between(s: str, open: str, close: str) -> Option<str> {
     let at = s.find(open) catch { _ => return .None }
@@ -108,17 +108,53 @@ fn begin_tracking(id: str, token: str) -> Tracking needs { Net } fails { Trouble
     let t = Tracking {
         id: id.clone()
         nonce: nonce()
+        began_ns: std.perf.now_ns()
         play: text_at(c, "playbackTracking.videostatsPlaybackUrl.baseUrl") catch { _ => "" }
         watch: text_at(c, "playbackTracking.videostatsWatchtimeUrl.baseUrl") catch { _ => "" }
     }
-    if !t.play.is_empty() { let _ = fetch("${t.play}&ver=2&c=TVHTML5&cver=${CLIENT_VERSION}&cpn=${t.nonce}&cmt=0", "", token)? }
+    if !t.play.is_empty() { t.ping(t.play, 0.0, [("cmt", "0.000"), ("rtn", "0"), ("state", "playing")], token)? }
     t
 }
 
-fn report(t: Tracking, from: u64, to: u64, length: u64, token: str) needs { Net } fails { Trouble } {
+/// Tells YouTube a stretch was watched. `last` closes the session.
+fn Tracking.report(t: Tracking, from: f64, to: f64, length: f64, last: bool, token: str) needs { Net } fails { Trouble } {
     if t.watch.is_empty() { return }
-    let _ = fetch("${t.watch}&ver=2&c=TVHTML5&cver=${CLIENT_VERSION}&cpn=${t.nonce}&cmt=${to}&st=${from}&et=${to}&len=${length}&state=playing", "", token)?
+    let ran = "${(std.perf.now_ns() - t.began_ns) / 1_000_000_000}"
+    let fields: Vec<(str, str)> = [("cmt", decimal(to)), ("st", decimal(from)), ("et", decimal(to)), ("state", "playing"),
+        ("rtn", ran.clone()), ("rti", ran), ("idpj", "-1"), ("ldpj", "-1")]
+    if last { fields.push(("final", "1")) }
+    t.ping(t.watch, length, fields, token)?
 }
+
+/// Sends what a player says about itself along with `fields`. YouTube takes a report that repeats
+/// a field of the address, or doesn't say how long the player has run, and then ignores it.
+fn Tracking.ping(t: Tracking, base: str, length: f64, fields: Vec<(str, str)>, token: str) needs { Net } fails { Trouble } {
+    let all: Vec<(str, str)> = [("ver", "2"), ("cpn", t.nonce.clone()), ("c", "TVHTML5"), ("cver", CLIENT_VERSION.clone()), ("cplayer", "UNIPLAYER"),
+        ("cplatform", "TV"), ("fs", "0"), ("volume", "100"), ("muted", "0"), ("lact", "1200"), ("rt", decimal((std.perf.now_ns() - t.began_ns).to_f64() / 1_000_000_000.0))]
+    if length > 0.0 { all.push(("len", decimal(length))) }
+    for f in fields { all.push(f.clone()) }
+    let _ = fetch(with_fields(base.replace("https://s.youtube.com/", "https://www.youtube.com/"), all), "", token)?
+}
+
+/// The address with each field set, in place of any it already had by that name.
+fn with_fields(url: str, fields: Vec<(str, str)>) -> str {
+    let cut = url.find("?") ?? url.len()
+    let parts: Vec<str> = []
+    if cut < url.len() {
+        let query = url[cut + 1..url.len()].clone()
+        for part in query.split("&") {
+            let name = part[0..part.find("=") ?? part.len()].clone()
+            let replaced = false
+            for f in fields { if f.0 == name { replaced = true } }
+            if !replaced && !part.is_empty() { parts.push(part.clone()) }
+        }
+    }
+    for f in fields { parts.push("${f.0}=${f.1}") }
+    "${url[0..cut]}?${std.text.join(parts, "&")}"
+}
+
+/// Seconds with three decimals.
+fn decimal(seconds: f64) -> str { seconds_text(if seconds > 0.0 { (seconds * 1000.0).to_u64() } else { 0 }, 1000) }
 
 fn nonce() -> str {
     let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -134,4 +170,9 @@ fn nonce() -> str {
 test "text between two marks" {
     assert between("a<b>c", "<", ">") == .Some("b") && between("abc", "<", ">") == .None
     assert nonce().len() == 16
+}
+
+test "a report replaces the fields the address already has" {
+    let fields: Vec<(str, str)> = [("len", "634.624"), ("cmt", decimal(410.05))]
+    assert with_fields("https://x/w?docid=a&len=635&ns=yt", fields) == "https://x/w?docid=a&ns=yt&len=634.624&cmt=410.050"
 }

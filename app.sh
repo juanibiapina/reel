@@ -9,9 +9,8 @@ mkdir -p "$app/Contents/MacOS"
 blood build reel.main -o "$app/Contents/MacOS/reel" >/dev/null
 cp mac/Info.plist "$app/Contents/Info.plist"
 
-# The Keychain remembers which app may read the account by its signature, so sign with the
-# certificate Juan's other apps use (dotfiles, nix/modules/install-signed-app.sh) when it's there.
-# Without it, macOS asks again after every build.
+# macOS ties permissions to a signature, so sign with the certificate Juan's other apps use
+# (dotfiles, nix/modules/install-signed-app.sh) when it is there.
 keychain="$HOME/Library/Keychains/login.keychain-db"
 identity=$({ security find-certificate -c "Pi Launcher" -Z "$keychain" 2>/dev/null || true; } |
   awk '/^SHA-1 hash:/ { print $3; exit }')

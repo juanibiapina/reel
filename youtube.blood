@@ -28,6 +28,10 @@ fn request(fields: str, locale: Locale = Locale {}) -> str {
 """
 }
 
+fn Feed.browse_id(f: Feed) -> str {
+    match f { .Home => "FEwhat_to_watch", .Subscriptions => "FEsubscriptions", .History => "FEhistory", .Search => "" }
+}
+
 /// Enough to choose from without asking YouTube for pages nobody scrolls to.
 const PLENTY: u64 = 60
 const PAGES: u64 = 8
@@ -38,9 +42,7 @@ fn load_feed(feed: Feed, query: str, token: str, locale: Locale, page: |move Vec
     let way = if feed is .Search { "search" } else { "browse" }
     let ask = match feed {
         .Search => "\"query\":${quoted(query)}"
-        .Home => "\"browseId\":\"FEwhat_to_watch\""
-        .Subscriptions => "\"browseId\":\"FEsubscriptions\""
-        .History => "\"browseId\":\"FEhistory\""
+        _ => "\"browseId\":\"${feed.browse_id()}\""
     }
     let seen: Set<str> = Set.new()
     for n in 0..PAGES {
@@ -143,32 +145,42 @@ fn says_something(s: str) -> bool {
     false
 }
 
-/// `None` for channels, shorts, and the advertisements YouTube mixes into the page.
+/// `None` for channels, shorts, and the advertisements YouTube mixes into the page. The channel is
+/// a line of its own, or what comes first on the only line; a channel's own page leaves it out and
+/// opens that line with the icon for views.
 fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     let id = text_at(c, "onSelectCommand.watchEndpoint.videoId")?
     if id.len() != 11 { return .None }
-    let lines: Vec<str> = []
+    let channel = ""
+    let detail = ""
+    let line_no: u64 = 0
+    let item_no: u64 = 0
     if dig(c, "metadata.tileMetadataRenderer.lines")? is .Some(all) {
         while all.next_elem()? is .Some(line) {
-            let said = ""
+            let views = false
             if dig(line, "lineRenderer.items")? is .Some(items) {
                 while items.next_elem()? is .Some(item) {
                     if dig(item, "lineItemRenderer.badge.adBadgeViewModel")? is .Some(_) { return .None }
+                    if text_at(item, "lineItemRenderer.icon.iconType")?.starts_with("PLAY_ARROW") { views = true }
                     let part = words(item, "lineItemRenderer.text")?.trim()
-                    if says_something(part) { said = joined(said, part) }
+                    if says_something(part) {
+                        if line_no == 0 && item_no == 0 { channel = part.clone() }
+                        else { detail = joined(detail, if views { "${part} views" } else { part }) }
+                        views = false
+                    }
+                    item_no += 1
                 }
             }
-            lines.push(said)
+            line_no += 1
         }
     }
-    let named = lines.len() > 1
-    .Some(Video {
-        title: words(c, "metadata.tileMetadataRenderer.title")?
-        channel: if named { lines[0].clone() } else { "" }
-        detail: if named { lines[1].clone() } else if lines.len() == 1 { lines[0].clone() } else { "" }
-        length: words(c, "header.tileHeaderRenderer.thumbnailOverlays.0.thumbnailOverlayTimeStatusRenderer.text")?
-        id
-    })
+    let length = ""
+    if dig(c, "header.tileHeaderRenderer.thumbnailOverlays")? is .Some(overlays) {
+        while overlays.next_elem()? is .Some(o) {
+            if length.is_empty() { length = words(o, "thumbnailOverlayTimeStatusRenderer.text")? }
+        }
+    }
+    .Some(Video { title: words(c, "metadata.tileMetadataRenderer.title")?.trim().clone(), channel, detail, length, id })
 }
 
 fn joined(a: str, b: str) -> str {
@@ -192,7 +204,7 @@ fn find_stream(id: str, tool: Tool) -> Found needs { std.sys.Process } fails { T
     cmd.timeout_ns = 30_000_000_000
     let out = std.sys.Process.run(cmd) catch {
         std.sys.IoError { .. } => fail .NoTool
-        std.sys.Nonzero { output } => fail (if output.stderr.contains("ERROR: [youtube]") { Trouble.Gone } else { Trouble.NoStream })
+        std.sys.Nonzero { output } => fail (if output.stderr.contains("not a bot") { Trouble.Wary } else if output.stderr.contains("ERROR: [youtube]") { Trouble.Gone } else { Trouble.NoStream })
     }
     let lines = out.stdout.lines()
     if lines.len() < 3 || !lines[0].starts_with("https://") { fail .NoStream }
@@ -241,4 +253,11 @@ test "the next page is the feed's, not a shelf's" {
 """
     let (_, next) = read_page(std.bytes.of_str(json), mut seen)?
     assert next == "feed"
+}
+
+test "a tile with everything on one line" {
+    let t = """
+{"tileRenderer":{"onSelectCommand":{"watchEndpoint":{"videoId":"dQw4w9WgXcQ"}},"header":{"tileHeaderRenderer":{"thumbnailOverlays":[{"thumbnailOverlayResumePlaybackRenderer":{"percentDurationWatched":61}},{"thumbnailOverlayTimeStatusRenderer":{"text":{"simpleText":"3:33"}}}]}},"metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Song "},"lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"simpleText":"Rick"}}},{"lineItemRenderer":{"text":{"simpleText":"   "}}},{"lineItemRenderer":{"icon":{"iconType":"PLAY_ARROW_OUTLINED"}}},{"lineItemRenderer":{"text":{"simpleText":"13M"}}},{"lineItemRenderer":{"text":{"simpleText":"1d ago"}}}]}}]}}}}
+"""
+    assert all_videos(t) == [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", detail: "13M views · 1d ago", length: "3:33" }]
 }

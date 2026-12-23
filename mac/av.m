@@ -4,10 +4,48 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreVideo/CoreVideo.h>
+#import <VideoToolbox/VideoToolbox.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+
+// Serves the playlists Blood writes. The video itself streams straight from YouTube.
+@interface ReelPlaylists : NSObject <AVAssetResourceLoaderDelegate>
+@end
+static NSMutableDictionary<NSString *, NSData *> *playlists;
+
+@implementation ReelPlaylists
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)loader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request {
+    (void)loader;
+    NSData *text;
+    @synchronized([ReelPlaylists class]) { text = playlists[request.request.URL.path]; }
+    if (!text) return NO;
+    request.contentInformationRequest.contentType = @"public.m3u-playlist";
+    request.contentInformationRequest.contentLength = (long long)text.length;
+    AVAssetResourceLoadingDataRequest *want = request.dataRequest;
+    NSUInteger from = MIN((NSUInteger)want.currentOffset, text.length);
+    NSUInteger n = want.requestsAllDataToEndOfResource ? text.length - from : MIN((NSUInteger)want.requestedLength, text.length - from);
+    [want respondWithData:[text subdataWithRange:NSMakeRange(from, n)]];
+    [request finishLoading];
+    return YES;
+}
+@end
+static ReelPlaylists *server;
+
+// From any thread. Holds the last handful of videos.
+void reel_playlist(const uint8_t *path, size_t path_len, const uint8_t *text, size_t len) {
+    @autoreleasepool {
+        NSString *name = [[NSString alloc] initWithBytes:path length:path_len encoding:NSUTF8StringEncoding];
+        @synchronized([ReelPlaylists class]) {
+            if (!playlists) playlists = [NSMutableDictionary new];
+            if (playlists.count > 60) [playlists removeAllObjects];
+            playlists[name] = [NSData dataWithBytes:text length:len];
+        }
+    }
+}
+
+uint64_t reel_av1(void) { return VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1); }
 
 static AVPlayer *player;
 static AVPlayerItemVideoOutput *output;
@@ -28,7 +66,10 @@ uint64_t reel_open(const uint8_t *url, size_t len) {
             (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
             (id)kCVPixelBufferMetalCompatibilityKey: @YES,
         }];
-        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:u];
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:u options:nil];
+        if (!server) server = [ReelPlaylists new];
+        [asset.resourceLoader setDelegate:server queue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)];
+        AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
         [item addOutput:output];
         if (max_lines > 0) item.preferredMaximumResolution = CGSizeMake(max_lines * 4, max_lines);
         if (!player) {
@@ -77,7 +118,7 @@ void reel_seek(double seconds) {
     }
 }
 
-// time, duration, waiting (1 while buffering), failed, width, height
+// time, duration, waiting (1 while buffering), failed, width and height of the picture now streaming
 void reel_state(double *out, size_t n) {
     @autoreleasepool {
         if (n < 6) return;
@@ -206,6 +247,27 @@ void reel_fetch_copy(uint64_t answer, uint8_t *out, size_t n) {
 }
 
 void reel_fetch_free(uint64_t answer) { if (answer) CFRelease((void *)(uintptr_t)answer); }
+
+// Replaces the file at `path` with bytes only this user can read, never readable by others in between.
+uint64_t reel_keep(const uint8_t *path, size_t path_len, const uint8_t *bytes, size_t len) {
+    @autoreleasepool {
+        NSString *to = [[NSString alloc] initWithBytes:path length:path_len encoding:NSUTF8StringEncoding];
+        if (!to) return 0;
+        [NSFileManager.defaultManager createDirectoryAtPath:to.stringByDeletingLastPathComponent
+                                withIntermediateDirectories:YES
+                                                 attributes:@{NSFilePosixPermissions: @0700}
+                                                      error:nil];
+        NSString *part = [to stringByAppendingString:@".part"];
+        unlink(part.fileSystemRepresentation);
+        int fd = open(part.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) return 0;
+        bool ok = write(fd, bytes, len) == (ssize_t)len;
+        ok = close(fd) == 0 && ok;
+        ok = ok && rename(part.fileSystemRepresentation, to.fileSystemRepresentation) == 0;
+        if (!ok) unlink(part.fileSystemRepresentation);
+        return ok;
+    }
+}
 
 void reel_browser(const uint8_t *url, size_t len) {
     @autoreleasepool {

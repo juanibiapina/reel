@@ -27,6 +27,8 @@ struct Playback {
     waiting: bool = false
     failed: bool = false
     aspect: f32 = 1.777778
+    /// How many lines the picture now streaming has.
+    lines: u64 = 0
 }
 
 fn Playback.refresh(mut p: Playback) needs { Av } {
@@ -36,6 +38,7 @@ fn Playback.refresh(mut p: Playback) needs { Av } {
     p.duration = raw[1]
     p.waiting = raw[2] > 0.0
     p.failed = raw[3] > 0.0
+    p.lines = raw[5].to_u64()
     if raw[4] > 0.0 && raw[5] > 0.0 { p.aspect = (raw[4] / raw[5]).to_f32() }
 }
 

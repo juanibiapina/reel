@@ -7,11 +7,11 @@ const THUMB_H: u32 = 270
 @derive(Eq, Show)
 enum Job {
     Load { turn: u64, feed: Feed, query: str, locale: Locale }
-    Stream { id: str, tool: Tool }
+    Stream { id: str, tool: Tool, named: bool, max_height: u64 }
     SignIn
     SignOut
     Began { id: str }
-    Watched { id: str, from: u64, to: u64, length: u64 }
+    Watched { id: str, from: f64, to: f64, length: f64, last: bool }
 }
 
 enum News {
@@ -28,12 +28,12 @@ fn tell(news: std.sync.Channel<News>, move item: News) needs { Net } {
     Net.wake()
 }
 
-fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.sys.Process, std.tasks.Tasks } {
+fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>, script: std.sync.Mutex<Script>) needs { Net, std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     loop {
         let job = jobs.recv() catch { _ => break }
         // A history report that fails costs nothing worth interrupting a video for.
         let aside = job is .Began { .. } || job is .Watched { .. }
-        run_job(move job, jobs, news, session) catch { t => { if !aside { tell(news, .Failed { trouble: t }) } } }
+        run_job(move job, jobs, news, session, script) catch { t => { if !aside { tell(news, .Failed { trouble: t }) } } }
     }
 }
 
@@ -42,13 +42,20 @@ fn token_of(session: std.sync.Mutex<Session>) -> str needs { Net } fails { Troub
     got?
 }
 
-fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
+fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>, script: std.sync.Mutex<Script>) needs { Net, std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Trouble } {
     match move job {
         .Load { turn, feed, query, locale } => {
             load_feed(feed, query, token_of(session)?, locale) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
         }
-        .Stream { id, tool } => {
-            let found = find_stream(id, tool)?
+        .Stream { id, tool, named, max_height } => {
+            let token = token_of(session)?
+            let mine = if token.is_empty() { Option<str>.None } else {
+                script.with { mut p => try { Option<str>.Some(account_stream(id, token, tool, max_height, mut p)?) } catch { _ => Option<str>.None } }
+            }
+            let found = if move mine is .Some(url) {
+                let (title, channel) = if named { ("", "") } else { name_of(id) }
+                Found { url, title, channel }
+            } else { find_stream(id, tool)? }
             tell(news, .Stream { id, found })
         }
         .SignIn => {
@@ -69,10 +76,10 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
             let t = begin_tracking(id, token)?
             session.with { mut s => s.track = move t }
         }
-        .Watched { id, from, to, length } => {
+        .Watched { id, from, to, length, last } => {
             let token = token_of(session)?
-            let t = session.with { mut s => Tracking { id: s.track.id.clone(), nonce: s.track.nonce.clone(), play: "", watch: s.track.watch.clone() } }
-            if !token.is_empty() && t.id == id { report(t, from, to, length, token)? }
+            let t = session.with { mut s => Tracking { id: s.track.id.clone(), nonce: s.track.nonce.clone(), watch: s.track.watch.clone(), began_ns: s.track.began_ns } }
+            if !token.is_empty() && t.id == id { t.report(from, to, length, last, token)? }
         }
     }
 }

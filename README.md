@@ -2,8 +2,8 @@
 
 YouTube in a quiet window: your account, no ads, one player. Written in [Blood](https://github.com/anomalyco/blood) for macOS.
 
-- **Account:** sign in with a code on Google's own page. The token is kept in the Keychain. Home, subscriptions and history are yours, and what you watch is reported back so it shows up in your history.
-- **No ads:** `yt-dlp` finds the video's plain stream, which has no ads in it, and AVPlayer plays it.
+- **Account:** sign in with a code on Google's own page. The token is kept in `~/Library/Application Support/reel/account.json`, which only you can read, and `reel signout` deletes it. Home, subscriptions and history are yours, and what you watch is reported back so it shows up in your history.
+- **No ads:** signed in, YouTube hands the account the video's own files, up to 4K, and `stream.blood` writes the playlist AVPlayer streams them from. Signed out, or when YouTube doesn't give the account a usable file, `yt-dlp` finds the plain stream. Neither has ads in it, and sponsored videos are left out of the feeds.
 - **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is.
 
 | Key | Does |
@@ -39,7 +39,9 @@ blood test
 ./app.sh              # build/Reel.app
 ./app.sh --install    # ~/Applications/Reel.app, and reel in ~/.local/bin
 reel --preview /tmp 'some words'   # the screens as PNGs, from a real search
-reel --parse answer.json           # the videos in a saved YouTube answer
+reel --save history answer.json    # YouTube's answer for a page of your account
+reel --parse answer.json           # the videos in a saved answer
+reel --stream e4TFD2PfVPw          # whether your account gets a stream for a video
 ```
 
 ## Where things are
@@ -50,6 +52,7 @@ reel --parse answer.json           # the videos in a saved YouTube answer
 | `browse.blood`, `watch.blood` | the two screens |
 | `stage.blood` | full screen |
 | `youtube.blood`, `account.blood` | YouTube's TV API, sign in and history |
+| `stream.blood` | the account's streams |
 | `work.blood` | the worker threads |
 | `control.blood`, `settings.blood` | the command and the settings file |
 | `mac/av.m` | AVPlayer, HTTPS and the display's refresh signal, behind C calls |

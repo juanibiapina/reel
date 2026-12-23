@@ -36,6 +36,7 @@ struct Status {
     full: bool
     volume: u64
     frames: u64
+    lines: u64
     signed_in: bool
     code: str
     trouble: str
@@ -52,7 +53,7 @@ fn status_of(s: App) -> Status {
         videos: s.videos.len()
         id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
         time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
-        full: s.stage.full, volume: s.volume, frames: s.frames
+        full: s.stage.full, volume: s.volume, frames: s.frames, lines: s.play.lines
         signed_in: s.signed_in, code: s.code.clone(), trouble: s.trouble.clone()
     }
 }

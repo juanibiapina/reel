@@ -71,3 +71,27 @@ fn parse_file(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if !next.is_empty() { std.sys.Stdio.eprintln("there is a next page") }
     0
 }
+
+/// `reel --save PAGE FILE`: YouTube's first answer for a page of the signed in account, for `--parse`.
+fn save_answer(page: str, path: str) -> u8 needs { Net, std.sys.Fs, std.sys.Stdio, std.sys.Env, Av } {
+    let .Some(feed) = feed_named(page) else { return 2 }
+    let session = Session { saved: saved_account(std.sys.Env.var("HOME") ?? "") }
+    try {
+        let answer = fetch("${API}browse", request("\"browseId\":\"${feed.browse_id()}\""), session.token()?)?
+        if Net.keep(path, answer) == 1 { 0 } else { 1 }
+    } catch {
+        t => { std.sys.Stdio.eprintln(t.text()); 1 }
+    }
+}
+
+/// `reel --stream ID`: whether the signed in account gets a stream for a video, and why not.
+fn try_stream(id: str) -> u8 needs { Net, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let session = Session { saved: saved_account(home) }
+    let script = Script {}
+    try {
+        let _ = account_stream(id, session.token()?, Tool { path: Settings {}.yt_dlp, home }, 0, mut script)?
+        print("ok\n")
+        0
+    } catch { t => { std.sys.Stdio.eprintln("${t}"); 1 } }
+}
