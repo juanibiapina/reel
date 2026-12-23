@@ -25,12 +25,21 @@ static void with_login(void (^then)(BOOL in)) {
 @property(strong) WKWebView *view;
 @property BOOL finished;
 @property BOOL signedIn;
+@property BOOL onlyArrive;
 @end
 
 @implementation ReelLogin
+// YouTube coming up is all that was wanted, so it gets no time to play anything.
+- (void)webView:(WKWebView *)view didCommitNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    if (!self.onlyArrive || ![view.URL.host hasSuffix:@"youtube.com"]) return;
+    [view stopLoading];
+    self.signedIn = YES;
+    self.finished = YES;
+}
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
-    if (![view.URL.host hasSuffix:@"youtube.com"]) return;
+    if (self.onlyArrive || ![view.URL.host hasSuffix:@"youtube.com"]) return;
     with_login(^(BOOL in) {
         if (!in) return;
         self.signedIn = YES;
@@ -46,11 +55,16 @@ static void with_login(void (^then)(BOOL in)) {
 - (void)windowWillClose:(NSNotification *)note { (void)note; self.finished = YES; }
 @end
 
-// Shows Google's sign in and waits: 1 signed in, 0 the window was closed.
-uint64_t reel_web_signin(void) {
+// Shows a page to the person and waits. With `arrive` it is over once YouTube itself comes up,
+// otherwise once there is a login. 0 when the window was closed instead.
+static uint64_t ask_person(NSString *title, NSString *address, BOOL arrive) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         bool alone = NSApp.mainMenu == nil;
+        NSMenu *menu = NSApp.mainMenu;
+        NSWindow *before = NSApp.keyWindow;
+        for (NSWindow *w in NSApp.windows) if (!before && ![w isKindOfClass:NSPanel.class] && w.visible) before = w;
+        NSResponder *focus = before.firstResponder;
         if (alone) [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         // Paste and select all come from a menu, and passwords get pasted.
         NSMenu *bar = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
@@ -65,6 +79,7 @@ uint64_t reel_web_signin(void) {
         NSApp.mainMenu = bar;
 
         ReelLogin *login = [ReelLogin new];
+        login.onlyArrive = arrive;
         WKWebViewConfiguration *c = [WKWebViewConfiguration new];
         login.view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 520, 720) configuration:c];
         login.view.customUserAgent = kAgent;
@@ -74,15 +89,14 @@ uint64_t reel_web_signin(void) {
                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
                                                      backing:NSBackingStoreBuffered defer:NO];
         login.window.releasedWhenClosed = NO;
-        login.window.title = @"Sign in to YouTube for reel";
+        login.window.title = title;
         login.window.contentView = login.view;
         login.window.delegate = login;
         [login.window center];
         [login.window makeKeyAndOrderFront:nil];
         if (alone) [NSApp finishLaunching];
         [NSApp activate];
-        [login.view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:
-            @"https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3D%252F"]]];
+        [login.view loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:address]]];
         while (!login.finished) {
             @autoreleasepool {
                 NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.2] inMode:NSDefaultRunLoopMode dequeue:YES];
@@ -92,11 +106,21 @@ uint64_t reel_web_signin(void) {
         // WebKit writes its cookies a moment later.
         if (login.signedIn) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2]];
         login.window.delegate = nil;
+        [login.view removeFromSuperview];
         [login.window close];
+        // The keyboard goes back to where it was.
+        if (menu) NSApp.mainMenu = menu;
+        [before makeKeyAndOrderFront:nil];
+        [before makeFirstResponder:focus];
         return login.signedIn;
     }
 }
 
+
+uint64_t reel_web_signin(void) {
+    return ask_person(@"Sign in to YouTube for reel",
+        @"https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3D%252F", NO);
+}
 
 // What runs in the page. Kept as JavaScript in page.js, which the build puts here.
 static NSString *page_script(void) {
@@ -115,7 +139,7 @@ static NSString *page_script(void) {
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface ReelPage : NSObject <WKScriptMessageHandler>
+@interface ReelPage : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @end
 
 static WKWebView *page;
@@ -124,10 +148,17 @@ static ReelPage *ears;
 static NSString *wanted;
 static NSDictionary *heard;
 static double heard_at;
-static bool pictured, over;
+static bool pictured, over, stopped;
 static int volume = 100, most_lines, opened;
 
 @implementation ReelPage
+// Now and then Google puts a page of its own in the way, to see that a person is there.
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    if (!wanted || !view.URL.host || [view.URL.host hasSuffix:@"youtube.com"]) return;
+    stopped = true;
+    reel_wake();
+}
 - (void)userContentController:(WKUserContentController *)c didReceiveScriptMessage:(WKScriptMessage *)m {
     (void)c;
     NSDictionary *said = m.body;
@@ -163,6 +194,7 @@ static void make_page(void) {
     for (NSWindow *w in NSApp.windows) if (![w isKindOfClass:NSPanel.class] && w.visible && w.screen) size = w.screen.frame.size;
     page = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height) configuration:c];
     page.customUserAgent = kAgent;
+    page.navigationDelegate = ears;
     page.underPageBackgroundColor = NSColor.blackColor;
     surface = [[ReelSurface alloc] initWithFrame:page.frame];
     surface.wantsLayer = YES;
@@ -176,7 +208,7 @@ void reel_open(const uint8_t *id_, size_t len, double start) {
         make_page();
         wanted = [[NSString alloc] initWithBytes:id_ length:len encoding:NSUTF8StringEncoding];
         heard = nil;
-        pictured = over = false;
+        pictured = over = stopped = false;
         WKUserContentController *c = page.configuration.userContentController;
         [c removeAllUserScripts];
         NSString *settings = [NSString stringWithFormat:@"window.__reelStart={n:%d,id:'%@',at:%d,volume:%d,most:%d};", ++opened, wanted, (int)start, volume, most_lines];
@@ -192,7 +224,7 @@ void reel_close(void) {
         if (!page) return;
         wanted = nil;
         heard = nil;
-        pictured = over = false;
+        pictured = over = stopped = false;
         surface.alphaValue = 0;
         tell_page(@"__reel.play(false)");
         [page loadHTMLString:@"" baseURL:nil];
@@ -227,12 +259,14 @@ void reel_max_lines(uint64_t n) {
     }
 }
 
-// time, duration, paused, over, has a picture, width, height, frames shown, must sign in, refused
+// time, duration, paused, over, has a picture, width, height, frames shown, must sign in, refused, Google
+// wants to see a person first
 void reel_state(double *out, size_t n) {
-    if (n < 10) return;
+    if (n < 11) return;
     @autoreleasepool {
         for (size_t i = 0; i < n; i++) out[i] = 0;
         out[2] = 1;
+        out[10] = stopped;
         if (!heard) return;
         bool paused = [heard[@"paused"] boolValue];
         double t = [heard[@"t"] doubleValue], d = [heard[@"d"] doubleValue];
@@ -250,6 +284,12 @@ void reel_state(double *out, size_t n) {
         out[8] = !pictured && [status isEqualToString:@"LOGIN_REQUIRED"];
         out[9] = !pictured && status.length && ![status isEqualToString:@"OK"] && ![status isEqualToString:@"LOGIN_REQUIRED"];
     }
+}
+
+// Shows the person what Google wants to know, for the video that was asked for.
+uint64_t reel_web_check(void) {
+    if (!wanted) return 0;
+    return ask_person(@"Sign in check from Google", [@"https://www.youtube.com/watch?v=" stringByAppendingString:wanted], YES);
 }
 
 // 0 the title, 1 the channel, 2 why YouTube won't play it. Returns the length, cut to fit.

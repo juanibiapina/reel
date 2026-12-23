@@ -240,6 +240,10 @@ fn App.follow(mut s: App) needs { Av } {
         if s.video is .Some(video) && Av.web_signin() == 1 { Av.open(video.id, s.marked_at) }
         else { s.trouble = "YouTube wants you to sign in before it plays this." }
     }
+    if s.play.questioned && s.trouble.is_empty() {
+        if s.video is .Some(video) && Av.web_check() == 1 { Av.open(video.id, s.marked_at) }
+        else { s.trouble = "Google wants to check that you're a person before YouTube plays this." }
+    }
     if s.play.refused && s.trouble.is_empty() { s.trouble = page_words(2) }
     if s.play.seen && s.video is .Some(video) && video.title.is_empty() {
         s.video = .Some(Video { title: page_words(0), channel: page_words(1), ..video.clone() })

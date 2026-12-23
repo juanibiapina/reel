@@ -12,6 +12,7 @@ extern service Av {
     fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"
     fn surface(cover: u64, x: f64, y: f64, w: f64, h: f64) = "reel_surface"
     fn web_signin() -> u64 = "reel_web_signin"
+    fn web_check() -> u64 = "reel_web_check"
     fn web_signout() = "reel_web_signout"
     fn geometry(mut out: [f64]) -> u64 = "reel_geometry"
     fn undecorate() -> u64 = "reel_undecorate"
@@ -37,12 +38,14 @@ struct Playback {
     frames: u64 = 0
     must_sign_in: bool = false
     refused: bool = false
+    /// Google wants to see that a person is there.
+    questioned: bool = false
     /// When reel last asked for play or pause. The page takes a moment to follow.
     asked_ns: u64 = 0
 }
 
 fn Playback.refresh(mut p: Playback) needs { Av } {
-    let raw: [f64; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let raw: [f64; 11] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     Av.state(mut raw)
     p.time = raw[0]
     p.duration = raw[1]
@@ -53,6 +56,7 @@ fn Playback.refresh(mut p: Playback) needs { Av } {
     p.frames = raw[7].to_u64()
     p.must_sign_in = raw[8] > 0.0
     p.refused = raw[9] > 0.0
+    p.questioned = raw[10] > 0.0
     // The media keys and headphones go straight to the page, so it knows better than reel.
     if p.seen && std.perf.now_ns() - p.asked_ns > 700_000_000 { p.playing = raw[2] == 0.0 && !p.over }
 }

@@ -3,17 +3,30 @@
 // touches Objective-C brings its own.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+// AppKit lets a window without a title bar keep the keyboard, but not take it back.
+static NSWindow *bare;
+static void let_bare_window_have_keys(void) {
+    for (NSString *name in @[@"canBecomeKeyWindow", @"canBecomeMainWindow"]) {
+        SEL which = NSSelectorFromString(name);
+        Method m = class_getInstanceMethod(NSWindow.class, which);
+        BOOL (*usual)(id, SEL) = (BOOL (*)(id, SEL))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^BOOL(NSWindow *w) { return w == bare || usual(w, which); }));
+    }
+}
+
 // Takes the title bar, its buttons and the round corners off the main window; 0 until there is one.
-// A window that can be resized may still take the keyboard without a title bar.
 uint64_t reel_undecorate(void) {
     @autoreleasepool {
         for (NSWindow *w in NSApp.windows) {
             if ([w isKindOfClass:NSPanel.class] || !w.visible) continue;
+            bare = w;
+            let_bare_window_have_keys();
             NSRect frame = w.frame;
             NSResponder *focus = w.firstResponder;
             w.styleMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable |
