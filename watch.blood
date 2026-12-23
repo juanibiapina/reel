@@ -1,15 +1,14 @@
 /// Watching: the picture, and under it one bar that never moves and never covers it.
 namespace reel
 
-const TOP: f32 = 40.0
-const BAR: f32 = 60.0
+const BAR: f32 = 48.0
 const SCRUB_PAD: f32 = 20.0
 
 fn ink(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
 
 /// The picture's place in the window.
 fn home(s: App) -> Rect {
-    Rect { x: 0.0, y: TOP, w: s.size.w, h: (s.size.h - TOP - BAR).max(1.0) }.fit(s.play.aspect)
+    Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }.fit(s.play.aspect)
 }
 
 /// A layer over the whole window whose content starts at `r`.
@@ -84,13 +83,15 @@ fn scrubber(mut v: ui.View<Msg>, p: Playback, width: f32) {
 
 fn bar(mut v: ui.View<Msg>, s: App) {
     let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
-    let side: f32 = 36.0 + 12.0 + 56.0 + 12.0
+    // Everything on the row but the scrubber: three buttons, two times and the five gaps.
+    let rest: f32 = 3.0 * 36.0 + 2.0 * 56.0 + 5.0 * 12.0
     v.stack("bar", at(Rect { y: s.size.h - BAR })) { mut v =>
         v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
+            icon_button(mut v, "back", "Back", "chevron.left", .Back)
             let on = s.play.playing
             icon_button(mut v, "play", if on { "Pause" } else { "Play" }, if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
             v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
-            scrubber(mut v, s.play, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - 2.0 * side).max(40.0))
+            scrubber(mut v, s.play, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
             icon_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .ToggleFull)
         }
@@ -106,13 +107,6 @@ fn watch(mut v: ui.View<Msg>, s: App) {
     picture(mut v, s, home(s))
     v.stack("tap", at(home(s))) { mut v =>
         v.stack("area", ui.Box { w: .Fixed(home(s).w), h: .Fixed(home(s).h) }) { mut v => v.on_click(.Tap) }
-    }
-    v.stack("top", at(Rect { x: SCRUB_PAD - 8.0 })) { mut v =>
-        v.row("row", ui.Box { h: .Fixed(TOP), align: .Center, gap: 8.0 }) { mut v =>
-            icon_button(mut v, "back", "Back", "chevron.left", .Back)
-            let title = v.style(ui.Style { color: .Some(ink(0.8)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-            if s.video is .Some(video) { v.text("title", ui.tokens.fit(video.title, fitting(s.size.w - 180.0), .Right), title) }
-        }
     }
     bar(mut v, s)
 }
