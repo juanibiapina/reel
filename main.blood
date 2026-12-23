@@ -7,7 +7,7 @@ enum Win { Main, Cover }
 enum Msg {
     Tick, Called, Resized { w: f32, h: f32 }, Quit
     Show(Feed), Query(str), Search(str), Open(Video), SignIn, SignOut
-    TogglePlay, ToggleFull, Tap, Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
+    TogglePlay, ToggleFull, Tap, TapAlone(u64), Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
     /// Escape: out of full screen first, then out of the video.
     Back
 }
@@ -39,6 +39,7 @@ struct App {
     video: Option<Video> = .None
     stage: Stage = Stage {}
     tapped_ns: u64 = 0
+    tap_waits: bool = false
     play: Playback = Playback {}
     /// The place last written down for the open video.
     marked_at: f64 = 0.0
@@ -162,13 +163,23 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             if s.play.over { s.go_to(0.0); s.play.ask(true) } else { s.play.ask(!s.play.playing) }
             s.mark()
         }
-        // Two clicks on the picture are full screen. One does nothing, so it never pauses by accident.
+        // One click on the picture pauses or plays, two are full screen. A click waits a moment for the
+        // second, so going full screen doesn't stutter.
         .Tap => {
             let now = std.perf.now_ns()
-            let twice = now - s.tapped_ns < 400_000_000
-            s.tapped_ns = if twice { 0 } else { now }
-            if twice { cmds.send(.ToggleFull) }
+            if now - s.tapped_ns < 400_000_000 {
+                // The first click had already done its part, so that is undone.
+                if !s.tap_waits { cmds.send(.TogglePlay) }
+                s.tapped_ns = 0
+                s.tap_waits = false
+                cmds.send(.ToggleFull)
+            } else {
+                s.tapped_ns = now
+                s.tap_waits = true
+                cmds.after(std.time.millis(250), .TapAlone(now))
+            }
         }
+        .TapAlone(at) => { if s.tap_waits && s.tapped_ns == at { s.tap_waits = false; cmds.send(.TogglePlay) } }
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
         .Back => { if s.stage.full { s.flip() } else { s.close_video() } }
         .SeekTo(part) => s.go_to(s.play.duration * part)
@@ -379,4 +390,40 @@ test "the keys work, also after a click on the picture" {
 
 fn open_app() -> App {
     App { tick_fd: 0, video: .Some(Video { id: "dQw4w9WgXcQ" }), play: Playback { playing: true, seen: true, time: 50.0, duration: 600.0 } }
+}
+
+/// The messages one message leads to, timers left out.
+fn told(mut s: App, move msg: Msg) -> u64 needs { Av } {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    on(mut s, move msg, mut cmds)
+    let sent: Vec<Msg> = []
+    cmds.drain { move e => if move e is .Send(m) { sent.push(move m) } }
+    for m in sent { let _ = told(mut s, m.clone()) }
+    sent.len()
+}
+
+test "one click pauses and two are full screen" {
+    provide { Av } {
+        let one = open_app()
+        let _ = told(mut one, .Tap)
+        assert one.play.playing
+        let at = one.tapped_ns
+        let _ = told(mut one, .TapAlone(at))
+        assert !one.play.playing && !one.stage.full
+
+        let two = open_app()
+        let _ = told(mut two, .Tap)
+        let first = two.tapped_ns
+        let _ = told(mut two, .Tap)
+        let _ = told(mut two, .TapAlone(first))
+        assert two.play.playing && two.stage.full
+
+        // The second click came after the first had paused.
+        let slow = open_app()
+        let _ = told(mut slow, .Tap)
+        let began = slow.tapped_ns
+        let _ = told(mut slow, .TapAlone(began))
+        let _ = told(mut slow, .Tap)
+        assert slow.play.playing && slow.stage.full
+    }
 }

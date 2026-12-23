@@ -10,7 +10,7 @@ YouTube in a quiet window: your account, no ads, one player. Written in [Blood](
 
 | Key | Does |
 |---|---|
-| Space | play or pause |
+| Space, or a click | play or pause |
 | F, or a double click | full screen, and back |
 | ← → | back or on by `skip` seconds |
 | Esc | leave full screen, then the video |
