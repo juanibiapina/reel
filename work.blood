@@ -50,7 +50,7 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
         .Stream { id, tool, named, max_height } => {
             let token = token_of(session)?
             let mine = if token.is_empty() { Option<str>.None } else {
-                script.with { mut p => try { Option<str>.Some(account_stream(id, token, tool, max_height, mut p)?) } catch { _ => Option<str>.None } }
+                script.with { mut p => try { Option<str>.Some(patient_stream(id, token, tool, max_height, mut p)?) } catch { _ => Option<str>.None } }
             }
             let found = if move mine is .Some(url) {
                 let (title, channel) = if named { ("", "") } else { name_of(id) }

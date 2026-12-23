@@ -308,6 +308,15 @@ fn account_stream(id: str, token: str, tool: Tool, max_height: u64, mut p: Scrip
     "reel://play/${id}/master.m3u8"
 }
 
+/// YouTube decides on each request whether an account may have the files, and one refusal says
+/// little about the next, so a refused one is asked for twice more.
+fn patient_stream(id: str, token: str, tool: Tool, max_height: u64, mut p: Script) -> str needs { Net, std.sys.Process, std.sys.Fs } fails { Trouble } {
+    for _ in 0..2u64 {
+        return account_stream(id, token, tool, max_height, mut p) catch { Trouble.Refused { .. } => continue, _ => ? }
+    }
+    account_stream(id, token, tool, max_height, mut p)?
+}
+
 /// The title and channel of a video that was opened by its address alone.
 fn name_of(id: str) -> (str, str) needs { Net } {
     let bytes = fetch("https://www.youtube.com/oembed?format=json&url=https://youtu.be/${id}") catch { _ => return ("", "") }

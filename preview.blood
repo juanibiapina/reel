@@ -90,7 +90,7 @@ fn try_stream(id: str) -> u8 needs { Net, std.sys.Fs, std.sys.Stdio, std.sys.Env
     let session = Session { saved: saved_account(home) }
     let script = Script {}
     try {
-        let _ = account_stream(id, session.token()?, Tool { path: Settings {}.yt_dlp, home }, 0, mut script)?
+        let _ = patient_stream(id, session.token()?, Tool { path: Settings {}.yt_dlp, home }, 0, mut script)?
         print("ok\n")
         0
     } catch { t => { std.sys.Stdio.eprintln("${t}"); 1 } }
