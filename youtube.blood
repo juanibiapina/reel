@@ -109,6 +109,16 @@ fn dig(c: std.json.Cursor, path: str) -> Option<std.json.Cursor> fails { std.jso
     if next is .Some(n) { dig(n, path[cut + 1..path.len()])? } else { .None }
 }
 
+/// YouTube writes numbers as numbers in some places and as text in others.
+fn number_at(c: std.json.Cursor, path: str) -> u64 fails { std.json.Bad } {
+    let .Some(v) = dig(c, path)? else { return 0 }
+    match v.kind()? {
+        .Number => v.as_u64()?
+        .Str => std.num.parse_u64(v.as_str()?) catch { _ => 0 }
+        _ => 0
+    }
+}
+
 fn text_at(c: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
     if dig(c, path)? is .Some(v) && v.kind()? is .Str { v.as_str()? } else { "" }
 }
@@ -189,29 +199,6 @@ fn joined(a: str, b: str) -> str {
     if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a} · ${b}" }
 }
 
-/// yt-dlp, and the home folder it keeps its cache under.
-@derive(Eq, Show)
-struct Tool { path: str, home: str }
-
-struct Found { url: str, title: str, channel: str }
-
-/// The adaptive stream's address. The plain stream carries no ads, so there are none to block.
-fn find_stream(id: str, tool: Tool) -> Found needs { std.sys.Process } fails { Trouble } {
-    let cmd = std.sys.command(tool.path)
-    for a in ["--no-warnings", "--no-playlist",
-              "-f", "bv[protocol^=m3u8]/b[protocol^=m3u8]", "--print", "%(manifest_url)s\n%(title)s\n%(channel)s"] { cmd.args.push(a.clone()) }
-    cmd.args.push("https://www.youtube.com/watch?v=${id}")
-    // An app opened from the Finder has no Homebrew on its PATH, and yt-dlp needs deno.
-    cmd.env = .Some(["PATH=/opt/homebrew/bin:/usr/bin:/bin", "LANG=en_US.UTF-8", "HOME=${tool.home}"])
-    cmd.timeout_ns = 30_000_000_000
-    let out = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => fail .NoTool
-        std.sys.Nonzero { output } => fail (if output.stderr.contains("not a bot") { Trouble.Wary } else if output.stderr.contains("ERROR: [youtube]") { Trouble.Gone } else { Trouble.NoStream })
-    }
-    let lines = out.stdout.lines()
-    if lines.len() < 3 || !lines[0].starts_with("https://") { fail .NoStream }
-    Found { url: lines[0].clone(), title: lines[1].clone(), channel: lines[2].clone() }
-}
 
 fn all_videos(json: str) -> Vec<Video> {
     let seen: Set<str> = Set.new()
@@ -263,3 +250,4 @@ test "a tile with everything on one line" {
 """
     assert all_videos(t) == [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", detail: "13M views · 1d ago", length: "3:33", watched: 61 }]
 }
+

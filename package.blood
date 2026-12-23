@@ -12,9 +12,9 @@ Package {
     ffi: Ffi {
         symbols: ["reel_*"]
         macos: Link {
-            c_sources: ["mac/av.m"]
-            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AVFoundation", "AppKit", "CoreMedia", "CoreVideo", "MediaPlayer", "QuartzCore", "VideoToolbox"]
+            c_sources: ["mac/host.m", "mac/web.m"]
+            c_flags: ["-std=gnu23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "QuartzCore", "WebKit"]
         }
     }
 }

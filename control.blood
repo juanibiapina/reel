@@ -47,13 +47,13 @@ fn status_of(s: App) -> Status {
     Status {
         state: if s.video.is_none() { if s.loading { "loading" } else { "browsing" } }
             else if !s.trouble.is_empty() { "failed" }
-            else if !s.has_frame { "loading" }
+            else if !s.play.seen { "loading" }
             else if s.play.playing { "playing" } else { "paused" }
         page: s.feed.name()
         videos: s.videos.len()
         id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
         time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
-        full: s.stage.full, volume: s.volume, frames: s.frames, lines: s.play.lines
+        full: s.stage.full, volume: s.volume, frames: s.play.frames, lines: s.play.lines
         signed_in: s.signed_in, code: s.code.clone(), trouble: s.trouble.clone()
     }
 }

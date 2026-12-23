@@ -40,23 +40,14 @@ struct App {
     stage: Stage = Stage {}
     tapped_ns: u64 = 0
     play: Playback = Playback {}
-    has_frame: bool = false
-    frames: u64 = 0
-    reported: f64 = 0.0
-    /// Where the stream now being looked up starts, and whether it is a second try.
-    start: f64 = 0.0
-    retried: bool = false
+    /// The place last written down for the open video.
+    marked_at: f64 = 0.0
     // Sent to the workers after each turn
     jobs: Vec<Job> = []
     marks: Marks = Marks {}
-    told: Told = Told {}
-    jumps: u64 = 0
     marked: bool = false
     forget: bool = false
 }
-
-/// The video's texture slot, the same number in both windows.
-fn slot() -> ui.ExternalSlot { ui.ExternalSlot.new(1).unwrap_or(ui.ExternalSlot { raw: 1 }) }
 
 fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
@@ -105,35 +96,36 @@ fn App.load(mut s: App, feed: Feed) {
     s.jobs.push(.Load { turn: s.turn, feed, query: s.query.clone(), locale: Locale { language: s.settings.language.clone(), country: s.settings.country.clone() } })
 }
 
-/// Tells YouTube what was watched since the last time, so history and resume stay right.
-fn App.report(mut s: App, last: bool = false) {
-    let from = s.reported
-    let to = s.play.time
-    if to - from >= 1.0 && to - from < 60.0 && s.video is .Some(video) {
-        s.jobs.push(.Watched { id: video.id.clone(), from, to, length: s.play.duration, last })
-    }
-    s.reported = to
-    if s.has_frame && s.video is .Some(video) {
-        s.marks.leave(video.id, to, s.play.duration)
+/// Writes down where the open video is, so it goes on from there next time.
+fn App.mark(mut s: App) {
+    s.marked_at = s.play.time
+    if s.play.seen && s.video is .Some(video) {
+        s.marks.leave(video.id, s.play.time, s.play.duration)
         s.marked = true
     }
 }
 
 fn App.close_video(mut s: App) needs { Av } {
-    s.report(true)
+    s.mark()
     Av.close()
     s.video = .None
     s.trouble = ""
     s.play = Playback {}
-    s.has_frame = false
+}
+
+fn App.go_to(mut s: App, t: f64) needs { Av } {
+    let to = t.max(0.0)
+    Av.seek(to)
+    s.play.time = to
+    s.mark()
 }
 
 fn App.flip(mut s: App) needs { Av } { s.stage.toggle(s.now, s.settings.full_open, s.settings.full_close) }
 
 fn App.apply(mut s: App, move settings: Settings) needs { Av } {
     s.volume = settings.volume
-    Av.volume(s.volume.to_f32() / 100.0)
-    Av.max_lines(settings.max_height.to_f64())
+    Av.volume(s.volume)
+    Av.max_lines(settings.max_height)
     s.trouble = if settings.problems.is_empty() { "" } else { "settings.toml: ${std.text.join(settings.problems, "; ")}" }
     s.settings = settings
 }
@@ -143,7 +135,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Tick => Av.tick_drain()
         .Called => s.called = true
         .Resized { w, h } => { s.size.w = w; s.size.h = h }
-        .Quit => { s.report(true); cmds.quit() }
+        .Quit => { s.mark(); cmds.quit() }
         .Show(feed) => {
             if s.video.is_some() { s.close_video() }
             if !(feed is .Search && s.query.trim().is_empty()) { s.load(feed) }
@@ -156,25 +148,18 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.asking = true
             if s.code.is_empty() { s.jobs.push(.SignIn) } else { Av.browser(s.code_url) }
         }
-        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; s.marks = Marks {}; s.marked = true; s.videos.clear(); s.load(.Home) }
+        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.videos.clear(); s.load(.Home) }
         .Open(video) => {
             if s.video.is_some() { s.close_video() }
-            s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() }, named: !video.title.is_empty(), max_height: s.settings.max_height })
-            s.jobs.push(.Began { id: video.id.clone() })
-            s.play = Playback { playing: true }
-            s.start = s.marks.start_of(video)
-            s.reported = s.start
-            s.retried = false
-            s.has_frame = false
+            s.marked_at = s.marks.start_of(video)
+            Av.open(video.id, s.marked_at)
+            s.play = Playback { playing: true, asked_ns: std.perf.now_ns() }
             s.trouble = ""
             s.video = .Some(video)
         }
         .TogglePlay => {
-            let over = s.play.over()
-            if over { Av.seek(0.0); s.reported = 0.0 }
-            s.play.playing = over || !s.play.playing
-            Av.play(if s.play.playing { 1 } else { 0 })
-            s.report()
+            if s.play.over { s.go_to(0.0); s.play.ask(true) } else { s.play.ask(!s.play.playing) }
+            s.mark()
         }
         // Two clicks on the picture are full screen. One does nothing, so it never pauses by accident.
         .Tap => {
@@ -185,11 +170,11 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         }
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
         .Back => { if s.stage.full { s.flip() } else { s.close_video() } }
-        .SeekTo(part) => { s.report(); s.reported = s.play.duration * part; s.jumps += 1; Av.seek(s.reported) }
-        .GoTo(t) => { s.report(); s.reported = t; s.jumps += 1; Av.seek(t) }
-        .Volume(n) => { s.volume = n; Av.volume(n.to_f32() / 100.0) }
+        .SeekTo(part) => s.go_to(s.play.duration * part)
+        .GoTo(t) => s.go_to(t)
+        .Volume(n) => { s.volume = n; Av.volume(n) }
         .Reload => {} // the window loop reads the file
-        .Seek(by) => { s.report(); s.reported = (s.play.time + by).max(0.0); s.jumps += 1; Av.seek(s.reported) }
+        .Seek(by) => s.go_to(s.play.time + by)
     }
 }
 
@@ -212,13 +197,6 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std
                 image = w.upload_image(pixels, THUMB_W.to_u64(), THUMB_H.to_u64())
             }
             if !image.is_none() { s.thumbs.insert(move id, image) }
-        }
-        .Stream { id, found } => {
-            if s.video is .Some(video) && video.id == id {
-                if !found.title.is_empty() { s.video = .Some(Video { title: found.title.clone(), channel: found.channel.clone(), ..video.clone() }) }
-                if Av.open(found.url, s.start) == 0 { s.trouble = Trouble.NoStream.text() } else if !s.play.playing { Av.play(0) }
-                Av.volume(s.volume.to_f32() / 100.0)
-            }
         }
         .Code { shown, url } => { s.code = shown; s.code_url = url.clone(); Av.browser(url) }
         .SignedIn { saved } => {
@@ -253,58 +231,24 @@ fn saved_account(home: str) -> Option<Saved> needs { std.sys.Fs } {
     }
 }
 
-/// Hands both windows the newest decoded frame; false when it is still the last one.
-fn show_frame(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Av, ui.WindowHost, ui.MacUnsafeHost } {
-    let frame = Av.frame()
-    if frame == 0 { return false }
-    for win in [Win.Main, Win.Cover] {
-        let _ = r.with_window(win) { mut w => let _ = w.bind_external(slot(), .PixelBuffer, frame, false) }
+/// Takes in what the page says about the open video, and puts its picture where it belongs.
+fn App.follow(mut s: App) needs { Av } {
+    let before = s.play
+    s.play.refresh()
+    if s.play.must_sign_in && s.trouble.is_empty() {
+        // The page has its own login, apart from the one for the lists.
+        if s.video is .Some(video) && Av.web_signin() == 1 { Av.open(video.id, s.marked_at) }
+        else { s.trouble = "YouTube wants you to sign in before it plays this." }
     }
-    s.has_frame = true
-    s.frames += 1
-    true
-}
+    if s.play.refused && s.trouble.is_empty() { s.trouble = page_words(2) }
+    if s.play.seen && s.video is .Some(video) && video.title.is_empty() {
+        s.video = .Some(Video { title: page_words(0), channel: page_words(1), ..video.clone() })
+    }
+    if (s.play.seen && (s.play.time - s.marked_at).abs() >= 20.0) || (s.play.over && !before.over) { s.mark() }
 
-/// A stream's address runs out after some hours, so one left paused overnight is asked for again
-/// and picks up where it was. A second failure is a real one.
-fn App.mend(mut s: App) needs { Av } {
-    if !s.play.failed || !s.trouble.is_empty() { return }
-    if s.retried || !s.has_frame { s.trouble = Trouble.NoStream.text(); return }
-    if s.video is .Some(video) {
-        s.retried = true
-        s.start = s.reported
-        Av.close()
-        s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() }, named: !video.title.is_empty(), max_height: s.settings.max_height })
-    }
-}
-
-/// Keeps macOS's media keys pointed at the open video, and does what they ask.
-fn App.media(mut s: App) needs { Av } {
-    let at: [f64; 1] = [0.0]
-    let pressed = Av.pressed(mut at)
-    let skip = s.settings.skip.to_f64()
-    let msg: Option<Msg> = match pressed {
-        1 => .Some(.TogglePlay)
-        2 => if s.play.playing { Option<Msg>.None } else { Option<Msg>.Some(.TogglePlay) }
-        3 => if s.play.playing { Option<Msg>.Some(.TogglePlay) } else { Option<Msg>.None }
-        4 => .Some(.GoTo(at[0]))
-        5 => .Some(.Seek(skip))
-        6 => .Some(.Seek(-skip))
-        _ => Option<Msg>.None
-    }
-    if move msg is .Some(what) && s.video.is_some() {
-        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
-        on(mut s, what, mut cmds)
-    }
-    let now = if s.video is .Some(v) && s.trouble.is_empty() {
-        Told { id: v.id.clone(), title: v.title.clone(), playing: s.play.playing, timed: s.play.duration > 0.0, jumps: s.jumps }
-    } else { Told {} }
-    if now == s.told { return }
-    if s.video is .Some(v) && !now.id.is_empty() {
-        let time = if s.reported > s.play.time { s.reported } else { s.play.time }
-        Av.now_playing(v.title, v.channel, s.play.duration, time, if now.playing { 1 } else { 0 })
-    } else { Av.not_playing() }
-    s.told = now
+    let covering = s.stage.covering(s.now)
+    let at = if covering { s.stage.picture(home(s), s.play.aspect, s.stage.grow.sample(s.now).x) } else { home(s) }
+    Av.surface(if covering { 1 } else { 0 }, at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64())
 }
 
 /// Hears one `reel COMMAND` out, does it, and answers.
@@ -329,7 +273,7 @@ fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) 
     r.invalidate_all()
 }
 
-fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
+fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in }
     s.marks = load_marks(s.home)
     s.apply(load_settings())
@@ -343,30 +287,24 @@ fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.
         if s.marked { s.marked = false; let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks))) }
         if s.forget { s.forget = false; std.sys.Fs.remove(account_path(s.home)) catch { std.sys.IoError { .. } => {} } }
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item, thumbs) }
-        if s.video.is_some() {
-            s.play.refresh()
-            s.mend()
-            if s.play.playing && s.play.over() { s.report(true); s.play.playing = false }
-            if s.has_frame && s.play.time - s.reported >= 20.0 { s.report() }
-        }
-        s.media()
+        if s.video.is_some() { s.follow(); r.invalidate(.Main) }
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
-        if show_frame(mut s, mut r) || s.stage.covering(s.now) { r.invalidate_all() }
+        if s.stage.covering(s.now) { r.invalidate_all() }
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
-        // Only the window loop's own clock wakes it while something moves.
-        Av.tick_run(if (s.video.is_some() && s.play.playing) || s.stage.grow.is_active(s.now) { 1 } else { 0 })
+        // The page draws the video by itself. The display's clock is only for reel's own motion.
+        Av.tick_run(if s.stage.grow.is_active(s.now) { 1 } else { 0 })
     }
     let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks)))
     for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, Av, Net } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, Av, Net } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "--preview" { return preview(args[1], args[2]) }
         if args.len() == 2 && args[0] == "--parse" { return parse_file(args[1]) }
         if args.len() == 3 && args[0] == "--save" { return save_answer(args[1], args[2]) }
-        if args.len() == 2 && args[0] == "--stream" { return try_stream(args[1]) }
+        if args.len() == 1 && args[0] == "--web-signin" { return if Av.web_signin() == 1 { 0 } else { 1 } }
         if args.len() > 0 { return command(args) }
         // One window is enough: a second launch leaves the first in charge.
         if ask(["status"]) is .Some(_) { return 0 }
@@ -378,11 +316,10 @@ pub fn main() -> u8 {
         let news = std.sync.Channel.new<News>(0)
         let signed_in = account.is_some()
         let session = std.sync.Mutex.new(Session { saved: account })
-        let script = std.sync.Mutex.new(Script {})
         scope {
-            let a = fork { work(jobs, news, session, script) }
-            let b = fork { work(jobs, news, session, script) }
-            let c = fork { work(jobs, news, session, script) }
+            let a = fork { work(jobs, news, session) }
+            let b = fork { work(jobs, news, session) }
+            let c = fork { work(jobs, news, session) }
             let d = fork { work_thumbs(thumbs, news) }
             let e = fork { work_thumbs(thumbs, news) }
             let f = fork { work_thumbs(thumbs, news) }
@@ -402,20 +339,10 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)
         let _ = std.sync.Mutex.into_inner(move session)
-        let _ = std.sync.Mutex.into_inner(move script)
         0
     }
 }
 
-test "a stream that dies is opened again once, from where it was" {
-    provide { Av } {
-        let s = App { tick_fd: 0, video: .Some(Video { id: "dQw4w9WgXcQ" }), has_frame: true, reported: 90.0, play: Playback { playing: true, failed: true } }
-        s.mend()
-        assert s.jobs.len() == 1 && s.jobs[0] is .Stream { .. } && s.start == 90.0 && s.trouble.is_empty()
-        s.mend()
-        assert s.jobs.len() == 1 && !s.trouble.is_empty()
-    }
-}
 
 /// Clicks at a place in the window, then presses a key, as a person would.
 fn after(mut s: App, x: f32, y: f32, key: ui.KeyIn) needs { Av } {
@@ -438,7 +365,7 @@ test "the keys work, also after a click on the picture" {
         assert b.stage.full && b.play.playing
         let c = open_app()
         after(mut c, 500.0, 300.0, .Right)
-        assert c.reported == 60.0
+        assert c.play.time == 60.0
         let d = open_app()
         after(mut d, 500.0, 300.0, .Escape)
         assert d.video.is_none()
@@ -446,5 +373,5 @@ test "the keys work, also after a click on the picture" {
 }
 
 fn open_app() -> App {
-    App { tick_fd: 0, video: .Some(Video { id: "dQw4w9WgXcQ" }), has_frame: true, play: Playback { playing: true, time: 50.0, duration: 600.0 } }
+    App { tick_fd: 0, video: .Some(Video { id: "dQw4w9WgXcQ" }), play: Playback { playing: true, seen: true, time: 50.0, duration: 600.0 } }
 }

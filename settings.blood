@@ -17,7 +17,6 @@ struct Settings {
     /// Two-letter language and country YouTube answers for.
     language: str = "en"
     country: str = ""
-    yt_dlp: str = "/opt/homebrew/bin/yt-dlp"
     /// What was wrong with the file. Those keys keep their defaults.
     problems: Vec<str> = []
 }
@@ -70,7 +69,6 @@ fn read_settings(text: str) -> Settings {
                 "full_close_ms" => s.full_close = s.whole(doc, "full_close_ms", 50, 3000, s.full_close)
                 "language" => s.language = s.words(doc, "language", s.language.clone())
                 "country" => s.country = s.words(doc, "country", s.country.clone())
-                "yt_dlp" => s.yt_dlp = s.words(doc, "yt_dlp", s.yt_dlp.clone())
                 _ => s.problems.push("${e.key} is not a setting")
             }
         }
@@ -101,7 +99,6 @@ full_open_ms = ${s.full_open}
 full_close_ms = ${s.full_close}
 language = ${quoted(s.language)}
 country = ${quoted(s.country)}
-yt_dlp = ${quoted(s.yt_dlp)}
 """
 }
 

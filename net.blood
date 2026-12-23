@@ -7,22 +7,16 @@ shareable extern service Net {
     fn fetch_free(answer: u64) = "reel_fetch_free"
     fn wake() = "reel_wake"
     fn keep(path: [u8], bytes: [u8]) -> u64 = "reel_keep"
-    fn playlist(path: [u8], text: [u8]) = "reel_playlist"
-    fn av1() -> u64 = "reel_av1"
 }
 
 @derive(Copy, Eq, Show)
-enum Trouble { Offline, Refused { status: u64 }, Unreadable, NoStream, Gone, Wary, NoTool, SignedOut, Expired }
+enum Trouble { Offline, Refused { status: u64 }, Unreadable, SignedOut, Expired }
 
 fn Trouble.text(t: Trouble) -> str {
     match t {
         .Offline => "YouTube can't be reached."
         .Refused { status } => "YouTube answered with an error (${status})."
         .Unreadable => "YouTube answered in a way reel doesn't understand."
-        .NoStream => "This video can't be played. If others fail too, update yt-dlp."
-        .Gone => "YouTube won't play this video here."
-        .Wary => "YouTube is asking this Mac to prove it isn't a bot, so it won't play this video now. That usually passes by itself."
-        .NoTool => "yt-dlp isn't installed, or the yt_dlp setting is wrong."
         .SignedOut => "Sign in to see this."
         .Expired => "The code ran out before it was entered. Sign in again for a new one."
     }

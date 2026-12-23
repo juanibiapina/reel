@@ -24,24 +24,7 @@ fn shoot(mut s: App, path: str) needs { ui.WindowHost, Av, Net } {
     let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(path) }
 }
 
-/// Plays for a while with the sound off, then shoots what is on screen.
-fn shoot_playing(mut s: App, path: str) needs { ui.WindowHost, ui.MacUnsafeHost, Av } {
-    let r = ui.app.Runner.open_headless<Win, Msg>()
-    defer r.close()
-    let until = std.perf.now_ns() + 15_000_000_000
-    while std.perf.now_ns() < until {
-        let _ = r.next(mut s, shell, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
-        s.now = r.now_ns()
-        Av.turn()
-        s.play.refresh()
-        let _ = show_frame(mut s, mut r)
-        r.invalidate_all()
-        r.wake_now()
-    }
-    let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(path) }
-}
-
-fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, Net, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
     let found: Vec<Video> = []
     load_feed(.Search, words, "", Locale {}) { move page => for v in page { found.push(v.clone()) } } catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
     let videos: Vec<Video> = []
@@ -50,13 +33,6 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
     shoot(mut list, "${dir}/browse.png")
     let one = App { tick_fd: Av.tick_fd(), videos: [videos[0].clone()], video: .Some(videos[0].clone()), play: Playback { playing: true, time: 1352.0, duration: 3948.0 } }
     shoot(mut one, "${dir}/watch.png")
-    let found_stream = find_stream(videos[0].id, Tool { path: Settings {}.yt_dlp, home: std.sys.Env.var("HOME") ?? "" }) catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
-    let _ = Av.open(found_stream.url, 0.0)
-    Av.volume(0.0)
-    let began = std.perf.now_ns()
-    shoot_playing(mut one, "${dir}/playing.png")
-    std.sys.Stdio.eprintln("${(std.perf.now_ns() - began) / 1_000_000} ms, at ${clock(one.play.time)} of ${clock(one.play.duration)}, frames ${one.frames}")
-    Av.close()
     let code = ask_code() catch { t => { std.sys.Stdio.eprintln("sign in: ${t.text()}"); return 1 } }
     std.sys.Stdio.eprintln("sign in: a code of ${code.shown.len()} characters for ${code.url}")
     0
@@ -84,14 +60,3 @@ fn save_answer(page: str, path: str) -> u8 needs { Net, std.sys.Fs, std.sys.Stdi
     }
 }
 
-/// `reel --stream ID`: whether the signed in account gets a stream for a video, and why not.
-fn try_stream(id: str) -> u8 needs { Net, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    let session = Session { saved: saved_account(home) }
-    let script = Script {}
-    try {
-        let _ = patient_stream(id, session.token()?, Tool { path: Settings {}.yt_dlp, home }, 0, mut script)?
-        print("ok\n")
-        0
-    } catch { t => { std.sys.Stdio.eprintln("${t}"); 1 } }
-}

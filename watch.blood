@@ -16,12 +16,11 @@ fn at(r: Rect) -> ui.Box {
     ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0, specified: true } }
 }
 
-/// The video, or its thumbnail until the first frame arrives.
+/// What is seen until the video's first picture: its thumbnail. The page's picture lies on top.
 fn picture(mut v: ui.View<Msg>, s: App, r: Rect) {
     v.stack("picture", at(r)) { mut v =>
         v.stack("at", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
-            if s.has_frame { v.image("video", ui.Size { w: r.w, h: r.h }, ui.ImageId.external(slot())) }
-            else {
+            if !s.play.seen {
                 if s.video is .Some(video) && s.thumbs.get_cloned(video.id) is .Some(image) {
                     v.image("poster", ui.Size { w: r.w, h: r.h }, image)
                     v.shared(video.id)

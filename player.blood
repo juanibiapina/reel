@@ -1,23 +1,23 @@
-/// The video: AVPlayer behind a handful of calls, and each decoded frame bound to a texture slot.
+/// The video: YouTube's own page in a view of ours, behind a handful of calls.
 namespace reel
 
 extern service Av {
-    fn open(url: [u8], start: f64) -> u64 = "reel_open"
+    fn open(id: [u8], start: f64) = "reel_open"
     fn close() = "reel_close"
     fn play(on: u64) = "reel_play"
-    fn volume(v: f32) = "reel_volume"
-    fn max_lines(lines: f64) = "reel_max_lines"
+    fn volume(n: u64) = "reel_volume"
+    fn max_lines(lines: u64) = "reel_max_lines"
     fn seek(seconds: f64) = "reel_seek"
     fn state(mut out: [f64]) = "reel_state"
-    fn frame() -> u64 = "reel_frame"
+    fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"
+    fn surface(cover: u64, x: f64, y: f64, w: f64, h: f64) = "reel_surface"
+    fn web_signin() -> u64 = "reel_web_signin"
+    fn web_signout() = "reel_web_signout"
     fn geometry(mut out: [f64]) -> u64 = "reel_geometry"
+    fn undecorate() -> u64 = "reel_undecorate"
     fn tick_fd() -> i32 = "reel_tick_fd"
     fn tick_run(run: u64) = "reel_tick_run"
     fn tick_drain() = "reel_tick_drain"
-    fn pressed(mut at: [f64]) -> u64 = "reel_pressed"
-    fn now_playing(title: [u8], channel: [u8], length: f64, at: f64, playing: u64) = "reel_now_playing"
-    fn not_playing() = "reel_not_playing"
-    fn undecorate() -> u64 = "reel_undecorate"
     fn turn() = "reel_turn"
     fn browser(url: [u8]) = "reel_browser"
     fn cursor_hidden(hidden: u64) = "reel_cursor_hidden"
@@ -28,28 +28,44 @@ struct Playback {
     playing: bool = false
     time: f64 = 0.0
     duration: f64 = 0.0
-    waiting: bool = false
-    failed: bool = false
+    over: bool = false
+    /// Whether the first picture has arrived.
+    seen: bool = false
     aspect: f32 = 1.777778
-    /// How many lines the picture now streaming has.
+    /// How many lines the picture now streaming has, and how many pictures were shown.
     lines: u64 = 0
+    frames: u64 = 0
+    must_sign_in: bool = false
+    refused: bool = false
+    /// When reel last asked for play or pause. The page takes a moment to follow.
+    asked_ns: u64 = 0
 }
 
 fn Playback.refresh(mut p: Playback) needs { Av } {
-    let raw: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let raw: [f64; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     Av.state(mut raw)
     p.time = raw[0]
     p.duration = raw[1]
-    p.waiting = raw[2] > 0.0
-    p.failed = raw[3] > 0.0
-    p.lines = raw[5].to_u64()
-    if raw[4] > 0.0 && raw[5] > 0.0 { p.aspect = (raw[4] / raw[5]).to_f32() }
+    p.over = raw[3] > 0.0
+    p.seen = raw[4] > 0.0
+    if raw[5] > 0.0 && raw[6] > 0.0 { p.aspect = (raw[5] / raw[6]).to_f32() }
+    p.lines = raw[6].to_u64()
+    p.frames = raw[7].to_u64()
+    p.must_sign_in = raw[8] > 0.0
+    p.refused = raw[9] > 0.0
+    // The media keys and headphones go straight to the page, so it knows better than reel.
+    if p.seen && std.perf.now_ns() - p.asked_ns > 700_000_000 { p.playing = raw[2] == 0.0 && !p.over }
 }
 
-/// At the end, where play means from the start.
-fn Playback.over(p: Playback) -> bool { p.duration > 0.0 && p.time >= p.duration - 0.25 }
+fn Playback.ask(mut p: Playback, on: bool) needs { Av } {
+    p.playing = on
+    p.asked_ns = std.perf.now_ns()
+    Av.play(if on { 1 } else { 0 })
+}
 
-/// What macOS was last told is playing. It counts the time itself, so it hears again only when
-/// something changes that it can't work out.
-@derive(Eq, Show)
-struct Told { id: str = "", title: str = "", playing: bool = false, timed: bool = false, jumps: u64 = 0 }
+/// 0 the title, 1 the channel, 2 why YouTube won't play it.
+fn page_words(which: u64) -> str needs { Av } {
+    let raw: [u8; 1024] = [0u8; 1024]
+    let n = Av.words(which, mut raw)
+    std.text.from_utf8_slice(raw[0..std.num.min(n, 1024)]) catch { std.Malformed { .. } => "" }
+}

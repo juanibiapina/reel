@@ -1,0 +1,105 @@
+(() => {
+  if (location.host !== 'www.youtube.com') return;
+  // Advertisements come as fields of the player's answer. Without them the player has none to show.
+  const ads = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
+  let asked = 0, held = false, again = 0, seen = false, loaded_at = 0, first;
+  const strip = (o) => {
+    if (!o || typeof o !== 'object') return o;
+    if (Array.isArray(o)) { o.forEach(strip); return o; }
+    if (asked && 'adSlots' in o) held = true;
+    for (const k of ads) delete o[k];
+    if (o.playerResponse) strip(o.playerResponse);
+    return o;
+  };
+  const parse = JSON.parse;
+  JSON.parse = function (...a) { return strip(parse.apply(this, a)); };
+  const json = Response.prototype.json;
+  Response.prototype.json = async function () { return strip(await json.call(this)); };
+  // Taking an advertisement out isn't enough: YouTube then holds the video back for as long as the
+  // advertisement would have run. So ask for the video without any. The answer that comes with the
+  // page was made before anyone could ask, so the player is told to load the video once more.
+  const stringify = JSON.stringify;
+  JSON.stringify = function (o, ...rest) {
+    const playing = o && o.playbackContext && o.playbackContext.contentPlaybackContext;
+    if (playing) { playing.isInlinePlaybackNoAd = true; asked++; }
+    return stringify.call(this, o, ...rest);
+  };
+  Object.defineProperty(window, 'ytInitialPlayerResponse', { configurable: true, get: () => first, set: (v) => { first = strip(v); } });
+
+  // Playing goes on when the window is on a workspace out of sight, or the screen is locked. The page
+  // would wait to be looked at.
+  Object.defineProperty(document, 'hidden', { get: () => false });
+  Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });
+  for (const e of ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'blur']) {
+    window.addEventListener(e, (x) => { if (x.target === document || x.target === window) x.stopImmediatePropagation(); }, true);
+  }
+
+  const start = window.__reelStart || { volume: 100, most: 0 };
+  const reel = window.__reel = {
+    volume: start.volume, most: start.most, want: true,
+    play(on) { reel.want = on; const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
+    seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); },
+  };
+  const say = (m) => window.webkit.messageHandlers.reel.postMessage(m);
+  const player = () => document.getElementById('movie_player');
+  const video = () => document.querySelector('#movie_player video.html5-main-video') || document.querySelector('#movie_player video');
+
+  // Only the picture: the page around it is invisible and the player fills the view.
+  const style = document.createElement('style');
+  style.textContent = 'html,body{background:#000!important;overflow:hidden!important}' +
+    'body *{visibility:hidden!important}' +
+    '#movie_player{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:2147483647!important}' +
+    '#movie_player,#movie_player .html5-video-container,#movie_player video{visibility:visible!important}' +
+    '#movie_player .html5-video-container{position:absolute!important;inset:0!important;width:100%!important;height:100%!important}' +
+    '#movie_player video{position:absolute!important;left:0!important;top:0!important;width:100%!important;height:100%!important;object-fit:contain!important}' +
+    '#movie_player .caption-window,#movie_player .caption-window *{visibility:visible!important}';
+  const addStyle = () => (document.head || document.documentElement).appendChild(style);
+  if (document.documentElement) addStyle(); else document.addEventListener('readystatechange', addStyle, { once: true });
+
+  let sized = '', best = '', skipped = 0;
+  const lines = { highres: 4320, hd2160: 2160, hd1440: 1440, hd1080: 1080, hd720: 720, large: 480, medium: 360, small: 240, tiny: 144 };
+  const tick = (event) => {
+    const p = player(), v = video();
+    if (!p || !v) return;
+    if (!reel.loaded && p.loadVideoById && start.id) { reel.loaded = true; loaded_at = performance.now(); p.loadVideoById(start.id, start.at || 0); return; }
+    // An answer with a slot for an advertisement comes with a wait of about five seconds. YouTube
+    // decides anew each time, so asking again is quicker than waiting.
+    // The same goes for a video of which nothing has come after a few seconds.
+    const waited = performance.now() - loaded_at;
+    if (v.readyState >= 2) seen = true;
+    if (!seen && (held || waited > 4000) && again < 6) {
+      held = false;
+      again++;
+      loaded_at = performance.now();
+      p.loadVideoById(start.id, start.at || 0);
+      return;
+    }
+    const size = innerWidth + 'x' + innerHeight;
+    // The player picks its quality by the size it thinks it has.
+    if (sized !== size) { sized = size; window.dispatchEvent(new Event('resize')); }
+    v.disablePictureInPicture = true;
+    if (p.getAvailableQualityLevels && p.setPlaybackQualityRange) {
+      const q = p.getAvailableQualityLevels().find((x) => lines[x] && (!reel.most || lines[x] <= reel.most));
+      if (q && q !== best) { best = q; p.setPlaybackQualityRange(q, q); }
+    }
+    const auto = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
+    if (auto) auto.click();
+    // A last resort for an advertisement that got through: go to its end.
+    const ad = p.classList.contains('ad-showing');
+    if (ad && isFinite(v.duration) && v.duration > 0) { skipped++; v.muted = true; v.currentTime = v.duration; document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button')?.click(); }
+    if (!ad && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
+    const r = p.getPlayerResponse ? p.getPlayerResponse() : null, s = (r && r.playabilityStatus) || {};
+    // "Video paused. Continue watching?"
+    const ask = document.querySelector('yt-confirm-dialog-renderer #confirm-button button, yt-confirm-dialog-renderer #confirm-button');
+    if (ask && ask.closest('tp-yt-paper-dialog')?.style.display !== 'none' && v.paused && reel.want === true) { ask.click(); v.play(); }
+    say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused, ended: v.ended, ready: v.readyState,
+      w: v.videoWidth, h: v.videoHeight, ad, skipped, asked, n: start.n, again, status: s.status || '', reason: s.reason || '',
+      id: (p.getVideoData && p.getVideoData().video_id) || '', title: (p.getVideoData && p.getVideoData().title) || '', author: (p.getVideoData && p.getVideoData().author) || '',
+      frames: v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0,
+      quality: (p.getPlaybackQuality && p.getPlaybackQuality()) || '' });
+  };
+  for (const e of ['play', 'playing', 'pause', 'ended', 'seeked', 'waiting', 'loadeddata']) document.addEventListener(e, (x) => { if (x.target === video()) tick(e); }, true);
+  setInterval(tick, 250);
+  // Quicker while there is nothing to see yet.
+  const eager = setInterval(() => { const v = video(); if (v && v.readyState >= 2) clearInterval(eager); else tick(); }, 50);
+})();

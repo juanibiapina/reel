@@ -2,8 +2,9 @@
 
 YouTube in a quiet window: your account, no ads, one player. Written in [Blood](https://github.com/anomalyco/blood) for macOS.
 
-- **Account:** sign in with a code on Google's own page. The token is kept in `~/Library/Application Support/reel/account.json`, which only you can read, and `reel signout` deletes it. Home, subscriptions and history are yours, and what you watch is reported back so it shows up in your history.
-- **No ads:** signed in, YouTube hands the account the video's own files, up to 4K, and `stream.blood` writes the playlist AVPlayer streams them from. Signed out, or when YouTube doesn't give the account a usable file, `yt-dlp` finds the plain stream. Neither has ads in it, and sponsored videos are left out of the feeds.
+- **Account:** reel is for one signed in person. The lists come through a code sign in, the way a TV does it (`~/Library/Application Support/reel/account.json`, which only you can read). The video plays through YouTube's own page, which has a login of its own in reel's WebKit store. `reel signout` forgets both.
+- **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
+- **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
 - **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is.
 
@@ -35,7 +36,7 @@ A command that can't be done says why on stderr and exits with 1.
 
 ## Build
 
-Needs Blood 0.0.19, the Xcode Command Line Tools and `brew install yt-dlp deno`.
+Needs Blood 0.0.19 and the Xcode Command Line Tools.
 
 ```sh
 blood test
@@ -44,7 +45,6 @@ blood test
 reel --preview /tmp 'some words'   # the screens as PNGs, from a real search
 reel --save history answer.json    # YouTube's answer for a page of your account
 reel --parse answer.json           # the videos in a saved answer
-reel --stream e4TFD2PfVPw          # whether your account gets a stream for a video
 ```
 
 ## Where things are
@@ -54,8 +54,8 @@ reel --stream e4TFD2PfVPw          # whether your account gets a stream for a vi
 | `main.blood` | the state, the messages and the window loop |
 | `browse.blood`, `watch.blood` | the two screens |
 | `stage.blood` | full screen |
-| `youtube.blood`, `account.blood` | YouTube's TV API, sign in and history |
-| `stream.blood` | the account's streams |
+| `youtube.blood`, `account.blood` | the lists: YouTube's TV API and its sign in |
 | `work.blood` | the worker threads |
 | `control.blood`, `settings.blood` | the command and the settings file |
-| `mac/av.m` | AVPlayer, HTTPS and the display's refresh signal, behind C calls |
+| `mac/web.m`, `mac/page.js` | YouTube's page: the login, the picture, no ads |
+| `mac/host.m` | HTTPS, the display's refresh signal and the window's frame |
