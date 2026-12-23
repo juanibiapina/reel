@@ -1,0 +1,86 @@
+/// Where the video is. In the window it sits in its place; full screen is the same picture grown
+/// from there on one spring, drawn by a clear window over the display. The grown picture always
+/// covers the place it left, so neither end of the trip has a seam.
+namespace reel
+
+/// Critically damped: it arrives and stops. Coming back is a little quicker than going.
+const GROW: ui.motion.Token = ui.motion.Token {
+    enter: ui.motion.Spring { duration: 0.52, bounce: 0.0 }
+    exit: ui.motion.Spring { duration: 0.44, bounce: 0.0 }
+}
+
+@derive(Copy, Eq, Show)
+struct Rect { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+fn Rect.mix(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t) }
+}
+
+/// The largest `aspect` rectangle centered in `r`.
+fn Rect.fit(r: Rect, aspect: f32) -> Rect {
+    let w = (r.h * aspect).min(r.w)
+    let h = w / aspect
+    Rect { x: r.x + (r.w - w) * 0.5, y: r.y + (r.h - h) * 0.5, w, h }
+}
+
+@derive(Copy)
+struct Stage {
+    full: bool = false
+    grow: ui.motion.Track = ui.motion.Track.rest(0.0)
+    /// The window's content and its display, in screen points with y down from the display's top.
+    window: Rect = Rect {}
+    display: Rect = Rect {}
+    display_origin_y: f32 = 0.0
+}
+
+/// True while the display is covered, from the first frame out to the last frame back.
+fn Stage.covering(s: Stage, now: u64) -> bool { s.full || s.grow.is_active(now) }
+
+fn Stage.toggle(mut s: Stage, now: u64) needs { Av } {
+    if !s.covering(now) { s.measure() }
+    s.full = !s.full
+    let spring = if s.full { GROW.enter } else { GROW.exit }
+    s.grow.retarget(if s.full { 1.0 } else { 0.0 }, .Spring(spring), now, 0.0002)
+}
+
+fn Stage.measure(mut s: Stage) needs { Av } {
+    let g: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    if Av.geometry(mut g) != 1 { return }
+    let top = g[5] + g[7]
+    s.window = Rect { x: (g[0] - g[4]).to_f32(), y: (top - g[1] - g[3]).to_f32(), w: g[2].to_f32(), h: g[3].to_f32() }
+    s.display = Rect { x: g[4].to_f32(), y: 0.0, w: g[6].to_f32(), h: g[7].to_f32() }
+    s.display_origin_y = g[5].to_f32()
+}
+
+/// The picture on the covered display, `t` of the way from its place `home` in the window.
+fn Stage.picture(s: Stage, home: Rect, aspect: f32, t: f32) -> Rect {
+    let from = Rect { x: s.window.x + home.x, y: s.window.y + home.y, w: home.w, h: home.h }
+    from.mix(Rect { w: s.display.w, h: s.display.h }.fit(aspect), t)
+}
+
+test "the picture leaves from its place in the window and lands centered on the display" {
+    let s = Stage {
+        window: Rect { x: 100.0, y: 50.0, w: 800.0, h: 600.0 }
+        display: Rect { w: 2048.0, h: 1152.0 }
+    }
+    let home = Rect { x: 0.0, y: 0.0, w: 800.0, h: 450.0 }
+    assert s.picture(home, 800.0 / 450.0, 0.0) == Rect { x: 100.0, y: 50.0, w: 800.0, h: 450.0 }
+    let end = s.picture(home, 4.0 / 3.0, 1.0)
+    assert (end.h - 1152.0).abs() < 0.01 && (end.w - 1536.0).abs() < 0.01 && (end.x - 256.0).abs() < 0.01
+}
+
+test "the growing picture always covers the place it left" {
+    let s = Stage {
+        window: Rect { x: 300.0, y: 200.0, w: 800.0, h: 600.0 }
+        display: Rect { w: 2048.0, h: 1152.0 }
+    }
+    let home = Rect { x: 0.0, y: 0.0, w: 800.0, h: 450.0 }
+    let start = s.picture(home, 1.777778, 0.0)
+    for i in 0..=20u64 {
+        let r = s.picture(home, 1.777778, i.to_f32() / 20.0)
+        assert r.x <= start.x + 0.01 && r.y <= start.y + 0.01
+        assert r.x + r.w >= start.x + start.w - 0.01 && r.y + r.h >= start.y + start.h - 0.01
+    }
+}

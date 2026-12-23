@@ -1,0 +1,195 @@
+// The part of reel that has to speak Objective-C: AVPlayer decodes, and hands Blood one BGRA pixel
+// buffer per new frame. Everything runs on the main thread.
+#import <AVFoundation/AVFoundation.h>
+#import <AppKit/AppKit.h>
+#import <CoreVideo/CoreVideo.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+static AVPlayer *player;
+static AVPlayerItemVideoOutput *output;
+static CVPixelBufferRef held;
+
+static void drop_held(void) {
+    if (held) { CVPixelBufferRelease(held); held = NULL; }
+}
+
+uint64_t reel_open(const uint8_t *url, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:url length:len encoding:NSUTF8StringEncoding];
+        NSURL *u = s ? ([s hasPrefix:@"/"] ? [NSURL fileURLWithPath:s] : [NSURL URLWithString:s]) : nil;
+        if (!u) return 0;
+        output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+        }];
+        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:u];
+        [item addOutput:output];
+        if (!player) {
+            player = [AVPlayer new];
+            player.preventsDisplaySleepDuringVideoPlayback = YES;
+        }
+        [player replaceCurrentItemWithPlayerItem:item];
+        [player play];
+        return 1;
+    }
+}
+
+void reel_close(void) {
+    @autoreleasepool {
+        [player replaceCurrentItemWithPlayerItem:nil];
+        output = nil;
+        drop_held();
+    }
+}
+
+void reel_play(uint64_t on) { if (on) [player play]; else [player pause]; }
+
+void reel_volume(float v) { player.volume = v; }
+
+void reel_seek(double seconds) {
+    CMTime t = CMTimeMakeWithSeconds(seconds < 0 ? 0 : seconds, 600);
+    CMTime slack = CMTimeMakeWithSeconds(0.1, 600);
+    [player seekToTime:t toleranceBefore:slack toleranceAfter:slack];
+}
+
+// time, duration, waiting (1 while buffering), failed, width, height
+void reel_state(double *out, size_t n) {
+    if (n < 6) return;
+    AVPlayerItem *item = player.currentItem;
+    double t = item ? CMTimeGetSeconds(item.currentTime) : 0;
+    double d = item ? CMTimeGetSeconds(item.duration) : 0;
+    CGSize size = item ? item.presentationSize : CGSizeZero;
+    out[0] = isfinite(t) ? t : 0;
+    out[1] = isfinite(d) ? d : 0;
+    out[2] = item && player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
+    out[3] = item && item.status == AVPlayerItemStatusFailed;
+    out[4] = size.width;
+    out[5] = size.height;
+}
+
+// The newest frame due on screen, or 0 when it is still the last one. Valid until the next call.
+uint64_t reel_frame(void) {
+    @autoreleasepool {
+        if (!output) return 0;
+        CMTime t = [output itemTimeForHostTime:CACurrentMediaTime()];
+        if (![output hasNewPixelBufferForItemTime:t]) return 0;
+        CVPixelBufferRef pb = [output copyPixelBufferForItemTime:t itemTimeForDisplay:NULL];
+        if (!pb) return 0;
+        drop_held();
+        held = pb;
+        return (uint64_t)(uintptr_t)pb;
+    }
+}
+
+// The titled window's content rect, then its screen's frame, in AppKit screen points.
+uint64_t reel_geometry(double *out, size_t n) {
+    if (n < 8) return 0;
+    for (NSWindow *w in NSApp.windows) {
+        if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible || !w.screen) continue;
+        NSRect c = [w contentRectForFrameRect:w.frame], s = w.screen.frame;
+        double v[8] = {c.origin.x, c.origin.y, c.size.width, c.size.height,
+                       s.origin.x, s.origin.y, s.size.width, s.size.height};
+        memcpy(out, v, sizeof v);
+        return 1;
+    }
+    return 0;
+}
+
+// One byte arrives on the returned descriptor at every refresh of the window's display while the
+// link runs. The pipe holds one byte at most, so a slow frame is skipped rather than queued.
+@interface ReelTick : NSObject
+@end
+static int tick_pipe[2] = {-1, -1};
+static CADisplayLink *tick_link;
+static ReelTick *ticker;
+
+@implementation ReelTick
+- (void)tick:(CADisplayLink *)link {
+    (void)link;
+    int waiting = 0;
+    if (ioctl(tick_pipe[0], FIONREAD, &waiting) == 0 && waiting == 0) (void)!write(tick_pipe[1], "t", 1);
+}
+@end
+
+int32_t reel_tick_fd(void) {
+    if (tick_pipe[0] < 0 && pipe(tick_pipe) == 0) {
+        fcntl(tick_pipe[0], F_SETFL, O_NONBLOCK);
+        fcntl(tick_pipe[1], F_SETFL, O_NONBLOCK);
+        ticker = [ReelTick new];
+    }
+    return tick_pipe[0];
+}
+
+void reel_tick_run(uint64_t run) {
+    if (!tick_link && run) {
+        for (NSWindow *w in NSApp.windows) {
+            if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible) continue;
+            tick_link = [w displayLinkWithTarget:ticker selector:@selector(tick:)];
+            tick_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+            [tick_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+            break;
+        }
+    }
+    tick_link.paused = run == 0;
+}
+
+// Wakes the window loop from any thread.
+void reel_wake(void) { (void)!write(tick_pipe[1], "w", 1); }
+
+// One HTTPS request, blocking, from a worker thread. Holds the answer until reel_fetch_free.
+uint64_t reel_fetch(const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len,
+                    const uint8_t *token, size_t token_len, uint64_t *status, uint64_t *len) {
+    @autoreleasepool {
+        *status = 0;
+        *len = 0;
+        NSString *(^text)(const uint8_t *, size_t) = ^(const uint8_t *p, size_t n) {
+            return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
+        };
+        NSURL *u = [NSURL URLWithString:text(url, url_len) ?: @""];
+        if (!u) return 0;
+        NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:20];
+        [r setValue:@"Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version" forHTTPHeaderField:@"User-Agent"];
+        if (body_len) {
+            r.HTTPMethod = @"POST";
+            r.HTTPBody = [NSData dataWithBytes:body length:body_len];
+            [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        }
+        if (token_len) [r setValue:[@"Bearer " stringByAppendingString:text(token, token_len)] forHTTPHeaderField:@"Authorization"];
+        __block NSData *answer = nil;
+        __block NSInteger code = 0;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+            if (!e) { answer = d; code = ((NSHTTPURLResponse *)resp).statusCode; }
+            dispatch_semaphore_signal(done);
+        }] resume];
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        if (!answer) return 0;
+        *status = (uint64_t)code;
+        *len = answer.length;
+        return (uint64_t)(uintptr_t)CFBridgingRetain(answer);
+    }
+}
+
+void reel_fetch_copy(uint64_t answer, uint8_t *out, size_t n) {
+    [(__bridge NSData *)(void *)(uintptr_t)answer getBytes:out length:n];
+}
+
+void reel_fetch_free(uint64_t answer) { if (answer) CFRelease((void *)(uintptr_t)answer); }
+
+void reel_browser(const uint8_t *url, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:url length:len encoding:NSUTF8StringEncoding];
+        if (s) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:s]];
+    }
+}
+
+// Turns the main run loop once; a window does this by itself, the windowless preview must not forget.
+void reel_turn(void) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.004]]; }
+
+void reel_tick_drain(void) { char b[8]; while (read(tick_pipe[0], b, sizeof b) > 0) {} }
+
+void reel_cursor_hidden(uint64_t hidden) { [NSCursor setHiddenUntilMouseMoves:hidden != 0]; }

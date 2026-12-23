@@ -1,0 +1,39 @@
+/// The video: AVPlayer behind a handful of calls, and each decoded frame bound to a texture slot.
+namespace reel
+
+extern service Av {
+    fn open(url: [u8]) -> u64 = "reel_open"
+    fn close() = "reel_close"
+    fn play(on: u64) = "reel_play"
+    fn volume(v: f32) = "reel_volume"
+    fn seek(seconds: f64) = "reel_seek"
+    fn state(mut out: [f64]) = "reel_state"
+    fn frame() -> u64 = "reel_frame"
+    fn geometry(mut out: [f64]) -> u64 = "reel_geometry"
+    fn tick_fd() -> i32 = "reel_tick_fd"
+    fn tick_run(run: u64) = "reel_tick_run"
+    fn tick_drain() = "reel_tick_drain"
+    fn turn() = "reel_turn"
+    fn browser(url: [u8]) = "reel_browser"
+    fn cursor_hidden(hidden: u64) = "reel_cursor_hidden"
+}
+
+@derive(Copy)
+struct Playback {
+    playing: bool = false
+    time: f64 = 0.0
+    duration: f64 = 0.0
+    waiting: bool = false
+    failed: bool = false
+    aspect: f32 = 1.777778
+}
+
+fn Playback.refresh(mut p: Playback) needs { Av } {
+    let raw: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    Av.state(mut raw)
+    p.time = raw[0]
+    p.duration = raw[1]
+    p.waiting = raw[2] > 0.0
+    p.failed = raw[3] > 0.0
+    if raw[4] > 0.0 && raw[5] > 0.0 { p.aspect = (raw[4] / raw[5]).to_f32() }
+}

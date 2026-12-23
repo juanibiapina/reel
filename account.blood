@@ -1,0 +1,137 @@
+/// Signing in with a code, the way a TV does: YouTube shows the code's page in the browser, and the
+/// password never comes near this app. What is kept is a token, in the Keychain.
+namespace reel
+
+const OAUTH: str = "https://www.youtube.com/o/oauth2/"
+const SCOPE: str = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content"
+
+/// What the Keychain holds: the TV app's own client, and the token that outlives the hour.
+@derive(Eq, std.Json)
+struct Saved { client: str, secret: str, refresh: str }
+
+/// Shared by the workers behind a lock.
+struct Session {
+    saved: Option<Saved> = .None
+    access: str = ""
+    expires_ns: u64 = 0
+    /// Where YouTube wants to hear what is being watched, for the video now open.
+    track: Tracking = Tracking {}
+}
+
+struct Tracking { id: str = "", nonce: str = "", play: str = "", watch: str = "" }
+
+fn between(s: str, open: str, close: str) -> Option<str> {
+    let at = s.find(open) catch { _ => return .None }
+    let from = at + open.len()
+    let to = s.find_from(close, from) catch { _ => return .None }
+    .Some(s[from..to].clone())
+}
+
+/// The client id and secret YouTube's TV page itself carries.
+fn tv_client() -> (str, str) needs { Net } fails { Trouble } {
+    let page = std.text.from_utf8(fetch("https://www.youtube.com/tv")?) catch { _ => fail .Unreadable }
+    let tag = between(page, "id=\"base-js\"", ">") ?? fail .Unreadable
+    let src = between(tag, "src=\"", "\"") ?? fail .Unreadable
+    let js = std.text.from_utf8(fetch("https://www.youtube.com${src}")?) catch { _ => fail .Unreadable }
+    let id = between(js, "clientId:\"", "\"") ?? fail .Unreadable
+    let rest = between(js, "clientId:\"${id}\",", "}") ?? fail .Unreadable
+    let secret = between(rest, ":\"", "\"") ?? fail .Unreadable
+    (id, secret)
+}
+
+fn json_text(bytes: [u8], key: str) -> str {
+    try { std.json.Cursor.new(bytes).opt_str(key)? ?? "" } catch { std.json.Bad { .. } => "" }
+}
+
+fn json_number(bytes: [u8], key: str) -> u64 {
+    try { std.json.Cursor.new(bytes).opt_u64(key)? ?? 0 } catch { std.json.Bad { .. } => 0 }
+}
+
+struct Code { client: str, secret: str, device: str, shown: str, url: str, every_s: u64 }
+
+fn ask_code() -> Code needs { Net } fails { Trouble } {
+    let (client, secret) = tv_client()?
+    let n = std.perf.now_ns()
+    let body = """
+{"client_id":${quoted(client)},"scope":${quoted(SCOPE)},"device_id":"reel-${n}","device_model":"ytlr::"}
+"""
+    let answer = fetch("${OAUTH}device/code", body)?
+    let shown = json_text(answer, "user_code")
+    if shown.is_empty() { fail .Unreadable }
+    Code {
+        device: json_text(answer, "device_code")
+        url: json_text(answer, "verification_url")
+        every_s: std.num.max(json_number(answer, "interval"), 5)
+        client, secret, shown
+    }
+}
+
+/// `None` while the code has not been entered yet.
+fn redeem(c: Code, mut session: Session) -> Option<Saved> needs { Net } fails { Trouble } {
+    let body = """
+{"client_id":${quoted(c.client)},"client_secret":${quoted(c.secret)},"code":${quoted(c.device)},"grant_type":"http://oauth.net/grant_type/device/1.0"}
+"""
+    let answer = fetch("${OAUTH}token", body) catch { Trouble.Refused { .. } => return .None, _ => ? }
+    let refresh = json_text(answer, "refresh_token")
+    if refresh.is_empty() { return .None }
+    let saved = Saved { client: c.client.clone(), secret: c.secret.clone(), refresh }
+    session.accept(answer)
+    session.saved = .Some(saved.clone())
+    .Some(saved)
+}
+
+fn Session.accept(mut s: Session, answer: [u8]) {
+    s.access = json_text(answer, "access_token")
+    let life = json_number(answer, "expires_in")
+    s.expires_ns = std.perf.now_ns() + (if life > 120 { life - 60 } else { 60 }) * 1_000_000_000
+}
+
+/// A token that works now, or `""` when nobody is signed in.
+fn Session.token(mut s: Session) -> str needs { Net } fails { Trouble } {
+    if !s.access.is_empty() && std.perf.now_ns() < s.expires_ns { return s.access.clone() }
+    let .Some(saved) = s.saved.clone() else { return "" }
+    let body = """
+{"client_id":${quoted(saved.client)},"client_secret":${quoted(saved.secret)},"refresh_token":${quoted(saved.refresh)},"grant_type":"refresh_token"}
+"""
+    let answer = fetch("${OAUTH}token", body) catch {
+        Trouble.Refused { status } if status < 500 => { s.saved = .None; fail .SignedOut }
+        _ => ?
+    }
+    s.accept(answer)
+    s.access.clone()
+}
+
+/// Asks where to report `id`, then says it started, so it lands in the account's history.
+fn begin_tracking(id: str, token: str) -> Tracking needs { Net } fails { Trouble } {
+    let answer = fetch("${API}player", request("\"videoId\":${quoted(id)}"), token)?
+    let c = std.json.Cursor.new(answer)
+    let t = Tracking {
+        id: id.clone()
+        nonce: nonce()
+        play: text_at(c, "playbackTracking.videostatsPlaybackUrl.baseUrl") catch { _ => "" }
+        watch: text_at(c, "playbackTracking.videostatsWatchtimeUrl.baseUrl") catch { _ => "" }
+    }
+    if !t.play.is_empty() { let _ = fetch("${t.play}&ver=2&c=TVHTML5&cver=${CLIENT_VERSION}&cpn=${t.nonce}&cmt=0", "", token)? }
+    t
+}
+
+fn report(t: Tracking, from: u64, to: u64, length: u64, token: str) needs { Net } fails { Trouble } {
+    if t.watch.is_empty() { return }
+    let _ = fetch("${t.watch}&ver=2&c=TVHTML5&cver=${CLIENT_VERSION}&cpn=${t.nonce}&cmt=${to}&st=${from}&et=${to}&len=${length}&state=playing", "", token)?
+}
+
+fn nonce() -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let r = std.rand.seeded(std.perf.now_ns())
+    let out = ""
+    for _ in 0..16u64 {
+        let i = r.below(64)
+        out.push(letters[i..i + 1])
+    }
+    out
+}
+
+test "text between two marks" {
+    assert between("a<b>c", "<", ">") == .Some("b") && between("abc", "<", ">") == .None
+    assert nonce().len() == 16
+}

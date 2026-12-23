@@ -1,0 +1,115 @@
+/// Choosing: a row of places to look, and a grid of videos.
+namespace reel
+
+const HEAD: f32 = 52.0
+const EDGE: f32 = 24.0
+const GAP: f32 = 20.0
+const CARD_MIN: f32 = 260.0
+const CAPTION: f32 = 62.0
+
+fn tab(mut v: ui.View<Msg>, key: str, label: str, here: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 5.0)
+        bg: .Some(if here { ink(0.05) } else { ui.Color.clear() })
+        hover_bg: .Some(ink(if here { 0.07 } else { 0.025 }))
+        color: .Some(ink(if here { 1.0 } else { 0.62 }))
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn head(mut v: ui.View<Msg>, s: App) {
+    v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 4.0, pad: ui.Insets { left: 88.0, top: 0.0, right: EDGE, bottom: 0.0, specified: true } }) { mut v =>
+        tab(mut v, "home", "Home", s.feed is .Home, .Show(.Home))
+        tab(mut v, "subs", "Subscriptions", s.feed is .Subscriptions, .Show(.Subscriptions))
+        tab(mut v, "history", "History", s.feed is .History, .Show(.History))
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
+        let field = v.style(ui.Style {
+            radius: 8.0
+            pad: ui.Insets.xy(12.0, 6.0)
+            bg: .Some(ink(0.025))
+            color: .Some(ink(0.95))
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        })
+        v.field("search", "Search", s.query, ui.FieldSpec { w: .Fixed((s.size.w * 0.3).max(140.0).min(320.0)), h: .Fixed(30.0), style: field }, { move text => .Query(move text) })
+        v.on_key(.Enter, ui.Mods {}, .Show(.Search))
+        if !s.signed_in { tab(mut v, "signin", "Sign in", true, .SignIn) }
+    }
+}
+
+fn columns(width: f32) -> u64 { std.num.max(((width - 2.0 * EDGE + GAP) / (CARD_MIN + GAP)).to_u64(), 1) }
+
+fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32) {
+    let thumb_h = w * 9.0 / 16.0
+    let frame = v.style(ui.Style { radius: 10.0, bg: .Some(ink(0.06)), clip_children: true })
+    let round = v.style(ui.Style { radius: 10.0 })
+    let title = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let meta = v.style(ui.Style { color: .Some(ink(0.55)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let hit = v.style(ui.Style {
+        radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.02)), pressed_bg: .Some(ink(0.04))
+        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
+    })
+    v.stack(video.id, ui.Box { w: .Fixed(w), h: .Fixed(thumb_h + CAPTION) }) { mut v =>
+        v.button_box("action", video.title, .Fill, .Fill, hit, .Open(video.clone()))
+        v.col("face", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+            v.decorative()
+            v.stack("thumb", ui.Box { w: .Fixed(w), h: .Fixed(thumb_h), style: frame }) { mut v =>
+                if s.thumbs.get_cloned(video.id) is .Some(image) {
+                    v.image_styled("image", ui.Size { w, h: thumb_h }, image, round)
+                    v.shared(video.id)
+                }
+                if !video.length.is_empty() {
+                    let badge = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 3.0), bg: .Some(ui.Color.from_rgb(0x000000, 0.8)) })
+                    let digits = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
+                    v.col("corner", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
+                        v.row("badge", ui.Box { w: .Hug, style: badge }) { mut v => v.text_box("length", video.length, .Hug, .Hug, digits) }
+                    }
+                }
+            }
+            v.rect("space", ui.Box { h: .Fixed(5.0) })
+            v.row("t", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.text_box("title", ui.tokens.fit(video.title, fitting(w), .Right), .Fill, .Hug, title) }
+            v.row("m", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.text_box("meta", ui.tokens.fit(joined(video.channel, video.detail), fitting(w), .Right), .Fill, .Hug, meta) }
+        }
+    }
+}
+
+/// About how many characters fit across a card.
+fn fitting(w: f32) -> u64 { ((w - 8.0) / 6.9).to_u64() }
+
+fn grid(mut v: ui.View<Msg>, s: App) {
+    let n = columns(s.size.w)
+    let w = (s.size.w - 2.0 * EDGE - GAP * (n - 1).to_f32()) / n.to_f32()
+    v.scroll("grid", ui.Box { h: .Fill, gap: GAP, pad: ui.Insets { left: EDGE, top: 6.0, right: EDGE, bottom: EDGE, specified: true } }) { mut v =>
+        let rows = (s.videos.len() + n - 1) / n
+        for r in 0..rows {
+            v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
+                for i in r * n..std.num.min((r + 1) * n, s.videos.len()) { card(mut v, s, s.videos[i], w) }
+            }
+        }
+    }
+}
+
+fn note(mut v: ui.View<Msg>, big: str, small: str) {
+    let a = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
+    let b = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.col("note", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        if !big.is_empty() { v.text_box("big", big, .Hug, .Hug, a) }
+        v.text_box("small", small, .Hug, .Hug, b)
+    }
+}
+
+fn browse(mut v: ui.View<Msg>, s: App) {
+    v.col("browse", ui.Box { h: .Fill }) { mut v =>
+        head(mut v, s)
+        if !s.code.is_empty() { note(mut v, s.code, "Enter this code on the page that opened in your browser.") }
+        else if !s.trouble.is_empty() { note(mut v, "", s.trouble) }
+        else if s.loading { v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 22.0, ink(0.6)) } }
+        else if s.videos.is_empty() { note(mut v, "", if s.signed_in { "Nothing here." } else { "Search for something, or sign in to see your own YouTube." }) }
+        else { grid(mut v, s) }
+    }
+}
+
+test "the grid fits as many cards as there is room for" {
+    assert columns(400.0) == 1 && columns(1120.0) == 3 && columns(2048.0) == 7
+}

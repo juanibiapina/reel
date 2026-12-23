@@ -1,0 +1,92 @@
+/// Everything slow happens on worker threads: jobs go in one channel, news comes back in another.
+namespace reel
+
+const THUMB_W: u32 = 480
+const THUMB_H: u32 = 270
+
+@derive(Eq, Show)
+enum Job {
+    Load { turn: u64, feed: Feed, query: str }
+    Stream { id: str }
+    SignIn
+    Began { id: str }
+    Watched { id: str, from: u64, to: u64, length: u64 }
+}
+
+enum News {
+    Videos { turn: u64, videos: Vec<Video> }
+    Thumb { id: str, pixels: Vec<u8> }
+    Stream { id: str, url: str }
+    Code { shown: str, url: str }
+    SignedIn { saved: Saved }
+    Failed { trouble: Trouble }
+}
+
+fn tell(news: std.sync.Channel<News>, move item: News) needs { Net } {
+    let _ = news.send(move item)
+    Net.wake()
+}
+
+fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let job = jobs.recv() catch { _ => break }
+        // A history report that fails costs nothing worth interrupting a video for.
+        let aside = job is .Began { .. } || job is .Watched { .. }
+        run_job(move job, jobs, news, session) catch { t => { if !aside { tell(news, .Failed { trouble: t }) } } }
+    }
+}
+
+fn token_of(session: std.sync.Mutex<Session>) -> str needs { Net } fails { Trouble } {
+    let got = session.with { mut s => try s.token() }
+    got?
+}
+
+fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
+    match move job {
+        .Load { turn, feed, query } => {
+            let videos = load_feed(feed, query, token_of(session)?)?
+            tell(news, .Videos { turn, videos })
+        }
+        .Stream { id } => {
+            let url = stream_url(id)?
+            tell(news, .Stream { id, url })
+        }
+        .SignIn => {
+            let code = ask_code()?
+            tell(news, .Code { shown: code.shown.clone(), url: code.url.clone() })
+            for _ in 0..(1800 / code.every_s) {
+                std.tasks.sleep(std.time.seconds(code.every_s.to_i64())) catch { _ => return }
+                if jobs.is_closed() { return }
+                let got = session.with { mut s => try redeem(code, mut s) }
+                if got? is .Some(saved) { tell(news, .SignedIn { saved }); return }
+            }
+        }
+        .Began { id } => {
+            let token = token_of(session)?
+            if token.is_empty() { return }
+            let t = begin_tracking(id, token)?
+            session.with { mut s => s.track = move t }
+        }
+        .Watched { id, from, to, length } => {
+            let token = token_of(session)?
+            let t = session.with { mut s => Tracking { id: s.track.id.clone(), nonce: s.track.nonce.clone(), play: "", watch: s.track.watch.clone() } }
+            if !token.is_empty() && t.id == id { report(t, from, to, length, token)? }
+        }
+    }
+}
+
+/// Thumbnails have their own workers, so a page of them never holds up a video.
+fn work_thumbs(ids: std.sync.Channel<str>, news: std.sync.Channel<News>) needs { Net } {
+    loop {
+        let id = ids.recv() catch { _ => break }
+        let pixels = try thumb(id)
+        if move pixels is .Ok(p) { tell(news, .Thumb { id, pixels: move p }) }
+    }
+}
+
+fn thumb(id: str) -> Vec<u8> needs { Net } fails { Trouble } {
+    let jpeg = fetch("https://i.ytimg.com/vi/${id}/hq720.jpg") catch { _ => fetch("https://i.ytimg.com/vi/${id}/mqdefault.jpg")? }
+    let full = image.decode(jpeg, image.Caps {}) catch { _ => fail .Unreadable }
+    let small = image.resample(full, THUMB_W, THUMB_H, .Bilinear) catch { _ => fail .Unreadable }
+    small.pixels
+}

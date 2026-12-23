@@ -1,0 +1,248 @@
+namespace reel
+
+@derive(Copy, Eq, Show)
+enum Win { Main, Cover }
+
+@derive(Eq, Show)
+enum Msg {
+    Tick, Resized { w: f32, h: f32 }, Quit
+    Show(Feed), Query(str), Open(Video), SignIn
+    TogglePlay, ToggleFull, Seek(f64), SeekTo(f64)
+    /// Escape: out of full screen first, then out of the video.
+    Back
+}
+
+struct App {
+    tick_fd: i32
+    now: u64 = 0
+    size: Rect = Rect { w: 1120.0, h: 700.0 }
+    // Choosing
+    feed: Feed = .Home
+    query: str = ""
+    turn: u64 = 0
+    loading: bool = false
+    videos: Vec<Video> = []
+    thumbs: Map<str, ui.ImageId> = Map.new()
+    trouble: str = ""
+    code: str = ""
+    signed_in: bool = false
+    // Watching
+    video: Option<Video> = .None
+    stage: Stage = Stage {}
+    play: Playback = Playback {}
+    has_frame: bool = false
+    frames: u64 = 0
+    reported: f64 = 0.0
+    // Sent to the workers after each turn
+    jobs: Vec<Job> = []
+}
+
+/// The video's texture slot, the same number in both windows.
+fn slot() -> ui.ExternalSlot { ui.ExternalSlot.new(1).unwrap_or(ui.ExternalSlot { raw: 1 }) }
+
+fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    match win {
+        .Main => {
+            let watching = s.video.is_some()
+            let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if watching { 0x000000 } else { 0x0e0e10 }, 1.0)) })
+            v.stack("root", ui.Box { h: .Fill, style: bg }) { mut v => if watching { watch(mut v, s) } else { browse(mut v, s) } }
+        }
+        .Cover => {
+            let t = s.stage.grow.sample(s.now).x
+            let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, t)) })
+            v.stack("root", ui.Box { h: .Fill, style: shade }) { mut v =>
+                v.on_click(.TogglePlay)
+                picture(mut v, s, s.stage.picture(home(s), s.play.aspect, t))
+            }
+        }
+    }
+}
+
+fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window(.Main, "reel", 1120.0, 700.0)
+    sh.on_change { w => .Resized { w: w.w, h: w.h } }
+    if s.stage.covering(s.now) {
+        sh.window_with(.Cover, "reel full screen", ui.app.WindowSpec {
+            kind: .OverlayHud {
+                size: ui.app.Size.new(s.stage.display.w, s.stage.display.h)
+                origin: .Some(ui.app.Point.new(s.stage.display.x, s.stage.display_origin_y))
+                level: .ScreenSaver
+            }
+        })
+    }
+    sh.fd(s.tick_fd, .Tick)
+}
+
+fn App.load(mut s: App, feed: Feed) {
+    s.feed = feed
+    s.turn += 1
+    s.trouble = ""
+    s.code = ""
+    s.loading = true
+    s.videos.clear()
+    s.jobs.push(.Load { turn: s.turn, feed, query: s.query.clone() })
+}
+
+/// Tells YouTube what was watched since the last time, so history and resume stay right.
+fn App.report(mut s: App) {
+    let from = s.reported
+    let to = s.play.time
+    if to - from >= 1.0 && to - from < 60.0 && s.video is .Some(video) {
+        s.jobs.push(.Watched { id: video.id.clone(), from: from.to_u64(), to: to.to_u64(), length: s.play.duration.to_u64() })
+    }
+    s.reported = to
+}
+
+fn App.close_video(mut s: App) needs { Av } {
+    s.report()
+    Av.close()
+    s.video = .None
+    s.play = Playback {}
+    s.has_frame = false
+}
+
+fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
+    match move msg {
+        .Tick => Av.tick_drain()
+        .Resized { w, h } => { s.size.w = w; s.size.h = h }
+        .Quit => { s.report(); cmds.quit() }
+        .Show(feed) => { if !(feed is .Search && s.query.trim().is_empty()) { s.load(feed) } }
+        .Query(text) => s.query = text
+        .SignIn => { s.trouble = ""; s.loading = true; s.jobs.push(.SignIn) }
+        .Open(video) => {
+            s.jobs.push(.Stream { id: video.id.clone() })
+            s.jobs.push(.Began { id: video.id.clone() })
+            s.play = Playback { playing: true }
+            s.reported = 0.0
+            s.has_frame = false
+            s.trouble = ""
+            s.video = .Some(video)
+        }
+        .TogglePlay => {
+            s.play.playing = !s.play.playing
+            Av.play(if s.play.playing { 1 } else { 0 })
+            s.report()
+        }
+        .ToggleFull => { s.stage.toggle(s.now); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
+        .Back => { if s.stage.full { s.stage.toggle(s.now) } else { s.close_video() } }
+        .SeekTo(part) => { s.report(); s.reported = s.play.duration * part; Av.seek(s.reported) }
+        .Seek(by) => { s.report(); s.reported = (s.play.time + by).max(0.0); Av.seek(s.reported) }
+    }
+}
+
+const KEY: str = "com.juanibiapina.reel"
+
+fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std.sync.Channel<str>) needs { Av, ui.WindowHost, ui.desktop.CredentialHost } {
+    match move item {
+        .Videos { turn, videos } => {
+            if turn != s.turn { return }
+            for video in videos { if !s.thumbs.contains(video.id) { let _ = thumbs.send(video.id.clone()) } }
+            s.videos = videos
+            s.loading = false
+        }
+        .Thumb { id, pixels } => {
+            let image = ui.ImageId.none()
+            let _ = r.with_window(Win.Main) { mut w =>
+                // The renderer holds 256 images, so the oldest makes room.
+                if s.thumbs.len() >= 240 {
+                    let oldest = s.thumbs.keys_view()[0].clone()
+                    if s.thumbs.shift_remove(oldest) is .Some(old) { w.release_image(old) }
+                }
+                image = w.upload_image(pixels, THUMB_W.to_u64(), THUMB_H.to_u64())
+            }
+            if !image.is_none() { s.thumbs.insert(move id, image) }
+        }
+        .Stream { id, url } => {
+            if s.video is .Some(video) && video.id == id { if Av.open(url) == 0 { s.trouble = Trouble.NoStream.text() } else if !s.play.playing { Av.play(0) } }
+        }
+        .Code { shown, url } => { s.code = shown; s.loading = false; Av.browser(url) }
+        .SignedIn { saved } => {
+            s.signed_in = true
+            s.load(.Home)
+            ui.desktop.CredentialHost.set(KEY, "account", std.bytes.of_str(std.json.encode(saved))) catch {
+                _ => s.trouble = "Signed in, but the Keychain refused to keep it, so reel will ask again next time."
+            }
+        }
+        .Failed { trouble } => {
+            if trouble is .SignedOut { s.signed_in = false }
+            s.loading = false
+            s.trouble = trouble.text()
+        }
+    }
+    r.invalidate_all()
+}
+
+fn saved_account() -> Option<Saved> needs { ui.desktop.CredentialHost } {
+    let bytes = ui.desktop.CredentialHost.get(KEY, "account") catch { _ => return .None }
+    let text = std.text.from_utf8(bytes) catch { _ => return .None }
+    try { Option<Saved>.Some(std.json.decode<Saved>(text)?) } catch { std.json.Bad { .. } => Option<Saved>.None }
+}
+
+/// Hands both windows the newest decoded frame; false when it is still the last one.
+fn show_frame(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Av, ui.WindowHost, ui.MacUnsafeHost } {
+    let frame = Av.frame()
+    if frame == 0 { return false }
+    for win in [Win.Main, Win.Cover] {
+        let _ = r.with_window(win) { mut w => let _ = w.bind_external(slot(), .PixelBuffer, frame, false) }
+    }
+    s.has_frame = true
+    s.frames += 1
+    true
+}
+
+fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool) needs { Av, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.CredentialHost } {
+    let s = App { tick_fd: Av.tick_fd(), signed_in }
+    if signed_in { s.load(.Home) }
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }) {
+        s.now = r.now_ns()
+        while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item, thumbs) }
+        if s.video.is_some() {
+            s.play.refresh()
+            if s.play.failed && s.trouble.is_empty() { s.trouble = Trouble.NoStream.text() }
+            if s.play.time - s.reported >= 20.0 { s.report() }
+        }
+        if show_frame(mut s, mut r) || s.stage.covering(s.now) { r.invalidate_all() }
+        for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
+        // Only the window loop's own clock wakes it while something moves.
+        Av.tick_run(if (s.video.is_some() && s.play.playing) || s.stage.grow.is_active(s.now) { 1 } else { 0 })
+    }
+    for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, ui.MacUnsafeHost, ui.desktop.KeychainSys, ui.desktop.CredentialHost.Live, Av, Net } {
+        let args = std.os.args()
+        if args.len() == 3 && args[0] == "--preview" { return preview(args[1], args[2]) }
+        let account = saved_account()
+        let jobs = std.sync.Channel.new<Job>(0)
+        let thumbs = std.sync.Channel.new<str>(0)
+        let news = std.sync.Channel.new<News>(0)
+        let signed_in = account.is_some()
+        let session = std.sync.Mutex.new(Session { saved: account })
+        scope {
+            let a = fork { work(jobs, news, session) }
+            let b = fork { work(jobs, news, session) }
+            let c = fork { work(jobs, news, session) }
+            let d = fork { work_thumbs(thumbs, news) }
+            let e = fork { work_thumbs(thumbs, news) }
+            let f = fork { work_thumbs(thumbs, news) }
+            window(jobs, thumbs, news, signed_in)
+            jobs.close()
+            thumbs.close()
+            std.tasks.Task.cancel(move a)
+            std.tasks.Task.cancel(move b)
+            std.tasks.Task.cancel(move c)
+            std.tasks.Task.cancel(move d)
+            std.tasks.Task.cancel(move e)
+            std.tasks.Task.cancel(move f)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move thumbs)
+        std.sync.Channel.release(move news)
+        let _ = std.sync.Mutex.into_inner(move session)
+        0
+    }
+}

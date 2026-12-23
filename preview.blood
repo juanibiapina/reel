@@ -1,0 +1,62 @@
+/// `reel --preview DIR WORDS`: the screens as PNGs in DIR, from a real search, with no
+/// window. For looking at a change to the design.
+namespace reel
+
+fn shoot(mut s: App, path: str) needs { ui.WindowHost, Av, Net } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    let upload = true
+    for _ in 0..12u64 {
+        let _ = r.next(mut s, shell, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+        s.now = r.now_ns()
+        if upload {
+            upload = false
+            let _ = r.with_window(Win.Main) { mut w =>
+                for video in s.videos {
+                    let pixels = try thumb(video.id)
+                    if move pixels is .Ok(p) { s.thumbs.insert(video.id.clone(), w.upload_image(p, THUMB_W.to_u64(), THUMB_H.to_u64())) }
+                }
+            }
+        }
+        r.invalidate_all()
+        r.wake_now()
+    }
+    let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(path) }
+}
+
+/// Plays for a while with the sound off, then shoots what is on screen.
+fn shoot_playing(mut s: App, path: str) needs { ui.WindowHost, ui.MacUnsafeHost, Av } {
+    let r = ui.app.Runner.open_headless<Win, Msg>()
+    defer r.close()
+    let until = std.perf.now_ns() + 15_000_000_000
+    while std.perf.now_ns() < until {
+        let _ = r.next(mut s, shell, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+        s.now = r.now_ns()
+        Av.turn()
+        s.play.refresh()
+        let _ = show_frame(mut s, mut r)
+        r.invalidate_all()
+        r.wake_now()
+    }
+    let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(path) }
+}
+
+fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, Av, Net, std.sys.Stdio, std.sys.Process } {
+    let found = load_feed(.Search, words, "") catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
+    let videos: Vec<Video> = []
+    for i in 0..std.num.min(found.len(), 12) { videos.push(found[i].clone()) }
+    let list = App { tick_fd: Av.tick_fd(), videos: videos.clone(), feed: .Search, query: words.clone() }
+    shoot(mut list, "${dir}/browse.png")
+    let one = App { tick_fd: Av.tick_fd(), videos: [videos[0].clone()], video: .Some(videos[0].clone()), play: Playback { playing: true, time: 1352.0, duration: 3948.0 } }
+    shoot(mut one, "${dir}/watch.png")
+    let url = stream_url(videos[0].id) catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
+    let _ = Av.open(url)
+    Av.volume(0.0)
+    let began = std.perf.now_ns()
+    shoot_playing(mut one, "${dir}/playing.png")
+    std.sys.Stdio.eprintln("${(std.perf.now_ns() - began) / 1_000_000} ms, at ${clock(one.play.time)} of ${clock(one.play.duration)}, frames ${one.frames}")
+    Av.close()
+    let code = ask_code() catch { t => { std.sys.Stdio.eprintln("sign in: ${t.text()}"); return 1 } }
+    std.sys.Stdio.eprintln("sign in: a code of ${code.shown.len()} characters for ${code.url}")
+    0
+}

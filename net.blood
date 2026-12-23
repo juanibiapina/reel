@@ -1,0 +1,35 @@
+/// HTTPS through the system's own TLS, usable from worker threads.
+namespace reel
+
+shareable extern service Net {
+    fn fetch(url: [u8], body: [u8], token: [u8], mut status: u64, mut len: u64) -> u64 = "reel_fetch"
+    fn fetch_copy(answer: u64, mut out: [u8]) = "reel_fetch_copy"
+    fn fetch_free(answer: u64) = "reel_fetch_free"
+    fn wake() = "reel_wake"
+}
+
+@derive(Copy, Eq, Show)
+enum Trouble { Offline, Refused { status: u64 }, Unreadable, NoStream, SignedOut }
+
+fn Trouble.text(t: Trouble) -> str {
+    match t {
+        .Offline => "YouTube can't be reached."
+        .Refused { status } => "YouTube answered with an error (${status})."
+        .Unreadable => "YouTube answered in a way reel doesn't understand."
+        .NoStream => "This video can't be played."
+        .SignedOut => "Sign in to see this."
+    }
+}
+
+/// GET, or POST when `body` is not empty.
+fn fetch(url: str, body: str = "", token: str = "") -> Vec<u8> needs { Net } fails { Trouble } {
+    let status: u64 = 0
+    let len: u64 = 0
+    let answer = Net.fetch(url, body, token, mut status, mut len)
+    if answer == 0 { fail .Offline }
+    defer Net.fetch_free(answer)
+    if status >= 400 { fail .Refused { status } }
+    let out: Vec<u8> = Vec.filled(len, 0u8)
+    Net.fetch_copy(answer, mut out)
+    out
+}

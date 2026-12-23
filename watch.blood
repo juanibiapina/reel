@@ -1,0 +1,119 @@
+/// Watching: the picture, and under it one bar that never moves and never covers it.
+namespace reel
+
+const TOP: f32 = 40.0
+const BAR: f32 = 60.0
+const SCRUB_PAD: f32 = 20.0
+
+fn ink(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
+
+/// The picture's place in the window.
+fn home(s: App) -> Rect {
+    Rect { x: 0.0, y: TOP, w: s.size.w, h: (s.size.h - TOP - BAR).max(1.0) }.fit(s.play.aspect)
+}
+
+/// A layer over the whole window whose content starts at `r`.
+fn at(r: Rect) -> ui.Box {
+    ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0, specified: true } }
+}
+
+/// The video, or its thumbnail until the first frame arrives.
+fn picture(mut v: ui.View<Msg>, s: App, r: Rect) {
+    v.stack("picture", at(r)) { mut v =>
+        v.stack("at", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+            if s.has_frame { v.image("video", ui.Size { w: r.w, h: r.h }, ui.ImageId.external(slot())) }
+            else {
+                if s.video is .Some(video) && s.thumbs.get_cloned(video.id) is .Some(image) {
+                    v.image("poster", ui.Size { w: r.w, h: r.h }, image)
+                    v.shared(video.id)
+                }
+                if s.trouble.is_empty() { v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 28.0, ink(0.9)) } }
+                else { note(mut v, "", s.trouble) }
+            }
+        }
+    }
+}
+
+fn two(n: u64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// `m:ss`, or `h:mm:ss` from an hour up.
+fn clock(seconds: f64) -> str {
+    let t = if seconds > 0.0 { seconds.to_u64() } else { 0 }
+    if t >= 3600 { "${t / 3600}:${two(t / 60 % 60)}:${two(t % 60)}" } else { "${t / 60}:${two(t % 60)}" }
+}
+
+fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, move msg: Msg) {
+    let hit = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ink(0.08))
+        pressed_bg: .Some(ink(0.16))
+        font: ui.Font.sized(0.0, 0u8)
+        pad: ui.Insets.zero()
+    })
+    v.stack(key, ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.icon("symbol", symbol, ui.Size { w: 17.0, h: 17.0 }, ui.IconSpec {})
+        }
+    }
+}
+
+/// Click or drag anywhere on the line to go there.
+fn scrubber(mut v: ui.View<Msg>, p: Playback, width: f32) {
+    let done = if p.duration > 0.0 { (p.time / p.duration).to_f32().min(1.0) } else { 0.0 }
+    let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0.18)), clip_children: true })
+    let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0.92)) })
+    v.stack("scrub", ui.Box { w: .Fixed(width), h: .Fixed(20.0) }) { mut v =>
+        v.button_box("action", "Position", .Fill, .Fill, hit, .Seek(10.0))
+        v.on_drag { ev =>
+            if ev.kind is .Cancel || ev.rect.w <= 0.0 { .None } else {
+                .Some(.SeekTo(((ev.x - ev.rect.x) / ev.rect.w).max(0.0).min(1.0).to_f64()))
+            }
+        }
+        v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.row("track", ui.Box { h: .Fixed(4.0), style: track }) { mut v =>
+                v.rect("fill", ui.Box { w: .Fixed(width * done), h: .Fill, style: fill })
+            }
+        }
+    }
+}
+
+fn bar(mut v: ui.View<Msg>, s: App) {
+    let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+    let side: f32 = 36.0 + 12.0 + 56.0 + 12.0
+    v.stack("bar", at(Rect { y: s.size.h - BAR })) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
+            let on = s.play.playing
+            icon_button(mut v, "play", if on { "Pause" } else { "Play" }, if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
+            v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
+            scrubber(mut v, s.play, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - 2.0 * side).max(40.0))
+            v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
+            icon_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .ToggleFull)
+        }
+    }
+}
+
+fn watch(mut v: ui.View<Msg>, s: App) {
+    v.key(.Char { ch: ' ' }, ui.Mods {}, .TogglePlay)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .ToggleFull)
+    v.key(.Left, ui.Mods {}, .Seek(-10.0))
+    v.key(.Right, ui.Mods {}, .Seek(10.0))
+    v.key(.Escape, ui.Mods {}, .Back)
+    picture(mut v, s, home(s))
+    v.stack("top", at(Rect { x: 84.0 })) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(TOP), align: .Center, gap: 8.0 }) { mut v =>
+            icon_button(mut v, "back", "Back", "chevron.left", .Back)
+            let title = v.style(ui.Style { color: .Some(ink(0.8)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+            if s.video is .Some(video) { v.text("title", ui.tokens.fit(video.title, fitting(s.size.w - 180.0), .Right), title) }
+        }
+    }
+    bar(mut v, s)
+}
+
+test "times read like a clock" {
+    assert clock(0.0) == "0:00" && clock(65.4) == "1:05" && clock(3725.0) == "1:02:05"
+}

@@ -1,0 +1,160 @@
+/// YouTube as its TV app sees it: that client takes the account token a code sign in gives.
+namespace reel
+
+const API: str = "https://www.youtube.com/youtubei/v1/"
+const CLIENT_VERSION: str = "7.20261220.19.00"
+
+@derive(Eq, Show)
+struct Video { id: str, title: str = "", channel: str = "", detail: str = "", length: str = "" }
+
+@derive(Copy, Eq, Show)
+enum Feed { Home, Subscriptions, History, Search }
+
+fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+/// A request body for the TV client, with `fields` (`"k":v` pairs) beside its context.
+fn request(fields: str) -> str {
+    let client = """
+{"clientName":"TVHTML5","clientVersion":${quoted(CLIENT_VERSION)},"hl":"en"}
+"""
+    """
+{"context":{"client":${client}},${fields}}
+"""
+}
+
+fn load_feed(feed: Feed, query: str, token: str) -> Vec<Video> needs { Net } fails { Trouble } {
+    if feed is .Subscriptions || feed is .History { if token.is_empty() { fail .SignedOut } }
+    let bytes = match feed {
+        .Search => fetch("${API}search", request("\"query\":${quoted(query)}"), token)?
+        .Home => fetch("${API}browse", request("\"browseId\":\"FEwhat_to_watch\""), token)?
+        .Subscriptions => fetch("${API}browse", request("\"browseId\":\"FEsubscriptions\""), token)?
+        .History => fetch("${API}browse", request("\"browseId\":\"FEhistory\""), token)?
+    }
+    videos_in(bytes)?
+}
+
+/// Every video tile in an answer, in order, each once. Shelves and wrappers come and go, so this
+/// looks for the tiles wherever they sit.
+fn videos_in(bytes: [u8]) -> Vec<Video> fails { Trouble } {
+    let out: Vec<Video> = []
+    let seen: Set<str> = Set.new()
+    gather(std.json.Cursor.new(bytes), mut out, mut seen) catch { std.json.Bad { .. } => fail .Unreadable }
+    out
+}
+
+fn gather(c: std.json.Cursor, mut out: Vec<Video>, mut seen: Set<str>) fails { std.json.Bad } {
+    match c.kind()? {
+        .Object => {
+            let fields = c
+            while fields.next_field()? is .Some(f) {
+                let video: Option<Video> = if f.key_raw == std.bytes.of_str("lockupViewModel") { lockup(f.value)? }
+                    else if f.key_raw == std.bytes.of_str("tileRenderer") { tile(f.value)? }
+                    else { gather(f.value, mut out, mut seen)?; Option<Video>.None }
+                if move video is .Some(v) { if seen.insert(v.id.clone()) { out.push(move v) } }
+            }
+        }
+        .Array => {
+            let items = c
+            while items.next_elem()? is .Some(item) { gather(item, mut out, mut seen)? }
+        }
+        _ => {}
+    }
+}
+
+/// The value at a path of keys, where a number steps into an array.
+fn dig(c: std.json.Cursor, path: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let cut = path.find(".") ?? path.len()
+    let step = path[0..cut]
+    let next: Option<std.json.Cursor> = match c.kind()? {
+        .Object => c.get_field(step)?
+        .Array => {
+            let i = std.num.parse_u64(step) catch { _ => std.u64.MAX }
+            try { Option<std.json.Cursor>.Some(c.index(i)?) } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }
+        }
+        _ => Option<std.json.Cursor>.None
+    }
+    if cut == path.len() { return next }
+    if next is .Some(n) { dig(n, path[cut + 1..path.len()])? } else { .None }
+}
+
+fn text_at(c: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
+    if dig(c, path)? is .Some(v) && v.kind()? is .Str { v.as_str()? } else { "" }
+}
+
+/// `simpleText`, or the first of its `runs`.
+fn words(c: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
+    let plain = text_at(c, "${path}.simpleText")?
+    if plain.is_empty() { text_at(c, "${path}.runs.0.text")? } else { plain }
+}
+
+fn lockup(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
+    let id = text_at(c, "contentId")?
+    if id.len() != 11 { return .None }
+    let rows = "metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows"
+    let views = text_at(c, "${rows}.1.metadataParts.0.text.content")?
+    let age = text_at(c, "${rows}.1.metadataParts.1.text.content")?
+    .Some(Video {
+        title: text_at(c, "metadata.lockupMetadataViewModel.title.content")?
+        channel: text_at(c, "${rows}.0.metadataParts.0.text.content")?
+        detail: joined(views, age)
+        length: text_at(c, "contentImage.thumbnailViewModel.overlays.0.thumbnailBottomOverlayViewModel.badges.0.thumbnailBadgeViewModel.text")?
+        id
+    })
+}
+
+fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
+    let id = text_at(c, "onSelectCommand.watchEndpoint.videoId")?
+    if id.len() != 11 { return .None }
+    let lines = "metadata.tileMetadataRenderer.lines"
+    let views = words(c, "${lines}.1.lineRenderer.items.0.lineItemRenderer.text")?
+    let age = words(c, "${lines}.1.lineRenderer.items.2.lineItemRenderer.text")?
+    .Some(Video {
+        title: words(c, "metadata.tileMetadataRenderer.title")?
+        channel: words(c, "${lines}.0.lineRenderer.items.0.lineItemRenderer.text")?
+        detail: joined(views, age)
+        length: words(c, "header.tileHeaderRenderer.thumbnailOverlays.0.thumbnailOverlayTimeStatusRenderer.text")?
+        id
+    })
+}
+
+fn joined(a: str, b: str) -> str {
+    if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a} · ${b}" }
+}
+
+/// The adaptive stream's address. The plain stream carries no ads, so there are none to block.
+fn stream_url(id: str) -> str needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command("/opt/homebrew/bin/yt-dlp")
+    for a in ["--no-warnings", "--no-playlist",
+              "-f", "bv[protocol^=m3u8]/b[protocol^=m3u8]", "--print", "%(manifest_url)s"] { cmd.args.push(a.clone()) }
+    cmd.args.push("https://www.youtube.com/watch?v=${id}")
+    cmd.env = .Some(["PATH=/opt/homebrew/bin:/usr/bin:/bin", "HOME=/tmp"])
+    cmd.timeout_ns = 30_000_000_000
+    let out = std.sys.Process.run(cmd) catch { _ => fail .NoStream }
+    let url = out.stdout.trim()
+    if url.starts_with("https://") { url } else { fail .NoStream }
+}
+
+test "videos are found wherever they sit, once each" {
+    let one = """
+{"lockupViewModel":{"contentId":"e4TFD2PfVPw","metadata":{"lockupMetadataViewModel":{"title":{"content":"Live"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"Parcels"}}]},{"metadataParts":[{"text":{"content":"13M views"}},{"text":{"content":"6 years ago"}}]}]}}}}}}
+"""
+    let list = """
+{"lockupViewModel":{"contentId":"PLnot-a-video"}}
+"""
+    let found = videos_in(std.bytes.of_str("""
+{"a":[{"b":${one}},${list},${one}]}
+""")) catch { _ => [] }
+    assert found == [Video { id: "e4TFD2PfVPw", title: "Live", channel: "Parcels", detail: "13M views · 6 years ago" }]
+}
+
+test "a TV tile reads the same way" {
+    let t = """
+{"tileRenderer":{"onSelectCommand":{"watchEndpoint":{"videoId":"dQw4w9WgXcQ"}},"header":{"tileHeaderRenderer":{"thumbnailOverlays":[{"thumbnailOverlayTimeStatusRenderer":{"text":{"simpleText":"3:33"}}}]}},"metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Song"},"lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"runs":[{"text":"Rick"}]}}}]}}]}}}}
+"""
+    let found = videos_in(std.bytes.of_str(t)) catch { _ => [] }
+    assert found == [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", length: "3:33" }]
+}
