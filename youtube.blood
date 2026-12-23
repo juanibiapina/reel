@@ -5,7 +5,7 @@ const API: str = "https://www.youtube.com/youtubei/v1/"
 const CLIENT_VERSION: str = "7.20261220.19.00"
 
 @derive(Eq, Show)
-struct Video { id: str, title: str = "", channel: str = "", detail: str = "", length: str = "" }
+struct Video { id: str, title: str = "", channel: str = "", detail: str = "", length: str = "", watched: u64 = 0 }
 
 @derive(Copy, Eq, Show)
 enum Feed { Home, Subscriptions, History, Search }
@@ -175,12 +175,14 @@ fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
         }
     }
     let length = ""
+    let watched: u64 = 0
     if dig(c, "header.tileHeaderRenderer.thumbnailOverlays")? is .Some(overlays) {
         while overlays.next_elem()? is .Some(o) {
             if length.is_empty() { length = words(o, "thumbnailOverlayTimeStatusRenderer.text")? }
+            if watched == 0 { watched = number_at(o, "thumbnailOverlayResumePlaybackRenderer.percentDurationWatched")? }
         }
     }
-    .Some(Video { title: words(c, "metadata.tileMetadataRenderer.title")?.trim().clone(), channel, detail, length, id })
+    .Some(Video { title: words(c, "metadata.tileMetadataRenderer.title")?.trim().clone(), channel, detail, length, watched, id })
 }
 
 fn joined(a: str, b: str) -> str {
@@ -259,5 +261,5 @@ test "a tile with everything on one line" {
     let t = """
 {"tileRenderer":{"onSelectCommand":{"watchEndpoint":{"videoId":"dQw4w9WgXcQ"}},"header":{"tileHeaderRenderer":{"thumbnailOverlays":[{"thumbnailOverlayResumePlaybackRenderer":{"percentDurationWatched":61}},{"thumbnailOverlayTimeStatusRenderer":{"text":{"simpleText":"3:33"}}}]}},"metadata":{"tileMetadataRenderer":{"title":{"simpleText":"Song "},"lines":[{"lineRenderer":{"items":[{"lineItemRenderer":{"text":{"simpleText":"Rick"}}},{"lineItemRenderer":{"text":{"simpleText":"   "}}},{"lineItemRenderer":{"icon":{"iconType":"PLAY_ARROW_OUTLINED"}}},{"lineItemRenderer":{"text":{"simpleText":"13M"}}},{"lineItemRenderer":{"text":{"simpleText":"1d ago"}}}]}}]}}}}
 """
-    assert all_videos(t) == [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", detail: "13M views · 1d ago", length: "3:33" }]
+    assert all_videos(t) == [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", detail: "13M views · 1d ago", length: "3:33", watched: 61 }]
 }

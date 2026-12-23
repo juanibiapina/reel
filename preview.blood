@@ -51,7 +51,7 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, ui.MacUnsafeHost, 
     let one = App { tick_fd: Av.tick_fd(), videos: [videos[0].clone()], video: .Some(videos[0].clone()), play: Playback { playing: true, time: 1352.0, duration: 3948.0 } }
     shoot(mut one, "${dir}/watch.png")
     let found_stream = find_stream(videos[0].id, Tool { path: Settings {}.yt_dlp, home: std.sys.Env.var("HOME") ?? "" }) catch { t => { std.sys.Stdio.eprintln(t.text()); return 1 } }
-    let _ = Av.open(found_stream.url)
+    let _ = Av.open(found_stream.url, 0.0)
     Av.volume(0.0)
     let began = std.perf.now_ns()
     shoot_playing(mut one, "${dir}/playing.png")

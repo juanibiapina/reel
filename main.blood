@@ -7,7 +7,7 @@ enum Win { Main, Cover }
 enum Msg {
     Tick, Called, Resized { w: f32, h: f32 }, Quit
     Show(Feed), Query(str), Search(str), Open(Video), SignIn, SignOut
-    TogglePlay, ToggleFull, Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
+    TogglePlay, ToggleFull, Tap, Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
     /// Escape: out of full screen first, then out of the video.
     Back
 }
@@ -38,15 +38,18 @@ struct App {
     // Watching
     video: Option<Video> = .None
     stage: Stage = Stage {}
+    tapped_ns: u64 = 0
     play: Playback = Playback {}
     has_frame: bool = false
     frames: u64 = 0
     reported: f64 = 0.0
-    /// Where to pick up when a stream has to be opened again, and whether that was tried.
-    resume: f64 = 0.0
+    /// Where the stream now being looked up starts, and whether it is a second try.
+    start: f64 = 0.0
     retried: bool = false
     // Sent to the workers after each turn
     jobs: Vec<Job> = []
+    marks: Marks = Marks {}
+    marked: bool = false
     forget: bool = false
 }
 
@@ -65,7 +68,7 @@ fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
             let t = s.stage.grow.sample(s.now).x
             let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, t)) })
             v.stack("root", ui.Box { h: .Fill, style: shade }) { mut v =>
-                v.on_click(.TogglePlay)
+                v.on_click(.Tap)
                 picture(mut v, s, s.stage.picture(home(s), s.play.aspect, t))
             }
         }
@@ -108,6 +111,10 @@ fn App.report(mut s: App, last: bool = false) {
         s.jobs.push(.Watched { id: video.id.clone(), from, to, length: s.play.duration, last })
     }
     s.reported = to
+    if s.has_frame && s.video is .Some(video) {
+        s.marks.leave(video.id, to, s.play.duration)
+        s.marked = true
+    }
 }
 
 fn App.close_video(mut s: App) needs { Av } {
@@ -147,14 +154,14 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.asking = true
             if s.code.is_empty() { s.jobs.push(.SignIn) } else { Av.browser(s.code_url) }
         }
-        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; s.videos.clear(); s.load(.Home) }
+        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; s.marks = Marks {}; s.marked = true; s.videos.clear(); s.load(.Home) }
         .Open(video) => {
             if s.video.is_some() { s.close_video() }
             s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() }, named: !video.title.is_empty(), max_height: s.settings.max_height })
             s.jobs.push(.Began { id: video.id.clone() })
             s.play = Playback { playing: true }
-            s.reported = 0.0
-            s.resume = 0.0
+            s.start = s.marks.start_of(video)
+            s.reported = s.start
             s.retried = false
             s.has_frame = false
             s.trouble = ""
@@ -166,6 +173,13 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.play.playing = over || !s.play.playing
             Av.play(if s.play.playing { 1 } else { 0 })
             s.report()
+        }
+        // Two clicks on the picture are full screen. One does nothing, so it never pauses by accident.
+        .Tap => {
+            let now = std.perf.now_ns()
+            let twice = now - s.tapped_ns < 400_000_000
+            s.tapped_ns = if twice { 0 } else { now }
+            if twice { cmds.send(.ToggleFull) }
         }
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
         .Back => { if s.stage.full { s.flip() } else { s.close_video() } }
@@ -200,7 +214,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std
         .Stream { id, found } => {
             if s.video is .Some(video) && video.id == id {
                 if !found.title.is_empty() { s.video = .Some(Video { title: found.title.clone(), channel: found.channel.clone(), ..video.clone() }) }
-                if Av.open(found.url) == 0 { s.trouble = Trouble.NoStream.text() } else if !s.play.playing { Av.play(0) }
+                if Av.open(found.url, s.start) == 0 { s.trouble = Trouble.NoStream.text() } else if !s.play.playing { Av.play(0) }
                 Av.volume(s.volume.to_f32() / 100.0)
             }
         }
@@ -252,12 +266,11 @@ fn show_frame(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Av, ui
 /// A stream's address runs out after some hours, so one left paused overnight is asked for again
 /// and picks up where it was. A second failure is a real one.
 fn App.mend(mut s: App) needs { Av } {
-    if s.resume > 0.0 && s.play.duration > 0.0 { Av.seek(s.resume); s.reported = s.resume; s.resume = 0.0 }
     if !s.play.failed || !s.trouble.is_empty() { return }
     if s.retried || !s.has_frame { s.trouble = Trouble.NoStream.text(); return }
     if s.video is .Some(video) {
         s.retried = true
-        s.resume = s.reported
+        s.start = s.reported
         Av.close()
         s.jobs.push(.Stream { id: video.id.clone(), tool: Tool { path: s.settings.yt_dlp.clone(), home: s.home.clone() }, named: !video.title.is_empty(), max_height: s.settings.max_height })
     }
@@ -287,19 +300,23 @@ fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) 
 
 fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost, ui.MacUnsafeHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in }
+    s.marks = load_marks(s.home)
     s.apply(load_settings())
     if signed_in { s.load(s.settings.start) }
+    let bare = false
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     while r.next(mut s, shell, draw, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }) {
         s.now = r.now_ns()
+        if !bare { bare = Av.undecorate() == 1 }
+        if s.marked { s.marked = false; let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks))) }
         if s.forget { s.forget = false; std.sys.Fs.remove(account_path(s.home)) catch { std.sys.IoError { .. } => {} } }
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item, thumbs) }
         if s.video.is_some() {
             s.play.refresh()
             s.mend()
             if s.play.playing && s.play.over() { s.report(true); s.play.playing = false }
-            if s.play.time - s.reported >= 20.0 { s.report() }
+            if s.has_frame && s.play.time - s.reported >= 20.0 { s.report() }
         }
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
         if show_frame(mut s, mut r) || s.stage.covering(s.now) { r.invalidate_all() }
@@ -307,6 +324,7 @@ fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.
         // Only the window loop's own clock wakes it while something moves.
         Av.tick_run(if (s.video.is_some() && s.play.playing) || s.stage.grow.is_active(s.now) { 1 } else { 0 })
     }
+    let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks)))
     for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
 }
 
@@ -361,7 +379,7 @@ test "a stream that dies is opened again once, from where it was" {
     provide { Av } {
         let s = App { tick_fd: 0, video: .Some(Video { id: "dQw4w9WgXcQ" }), has_frame: true, reported: 90.0, play: Playback { playing: true, failed: true } }
         s.mend()
-        assert s.jobs.len() == 1 && s.jobs[0] is .Stream { .. } && s.resume == 90.0 && s.trouble.is_empty()
+        assert s.jobs.len() == 1 && s.jobs[0] is .Stream { .. } && s.start == 90.0 && s.trouble.is_empty()
         s.mend()
         assert s.jobs.len() == 1 && !s.trouble.is_empty()
     }

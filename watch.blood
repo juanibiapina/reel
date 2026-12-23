@@ -104,7 +104,10 @@ fn watch(mut v: ui.View<Msg>, s: App) {
     v.key(.Right, ui.Mods {}, .Seek(s.settings.skip.to_f64()))
     v.key(.Escape, ui.Mods {}, .Back)
     picture(mut v, s, home(s))
-    v.stack("top", at(Rect { x: 84.0 })) { mut v =>
+    v.stack("tap", at(home(s))) { mut v =>
+        v.stack("area", ui.Box { w: .Fixed(home(s).w), h: .Fixed(home(s).h) }) { mut v => v.on_click(.Tap) }
+    }
+    v.stack("top", at(Rect { x: SCRUB_PAD - 8.0 })) { mut v =>
         v.row("row", ui.Box { h: .Fixed(TOP), align: .Center, gap: 8.0 }) { mut v =>
             icon_button(mut v, "back", "Back", "chevron.left", .Back)
             let title = v.style(ui.Style { color: .Some(ink(0.8)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })

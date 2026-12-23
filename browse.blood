@@ -20,7 +20,7 @@ fn tab(mut v: ui.View<Msg>, key: str, label: str, here: bool, move msg: Msg) {
 }
 
 fn head(mut v: ui.View<Msg>, s: App) {
-    v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 4.0, pad: ui.Insets { left: 88.0, top: 0.0, right: EDGE, bottom: 0.0, specified: true } }) { mut v =>
+    v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 4.0, pad: ui.Insets { left: EDGE - 10.0, top: 0.0, right: EDGE, bottom: 0.0, specified: true } }) { mut v =>
         tab(mut v, "home", "Home", s.feed is .Home, .Show(.Home))
         tab(mut v, "subs", "Subscriptions", s.feed is .Subscriptions, .Show(.Subscriptions))
         tab(mut v, "history", "History", s.feed is .History, .Show(.History))

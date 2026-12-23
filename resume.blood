@@ -1,0 +1,58 @@
+/// Where each video was left, so it goes on from there. Kept beside the account, on this Mac.
+namespace reel
+
+const KEEP: u64 = 500
+
+@derive(Eq, Show, std.Json)
+struct Mark { id: str, at: u64 }
+
+/// Oldest first.
+@derive(std.Json)
+struct Marks { marks: Vec<Mark> = [] }
+
+fn marks_path(home: str) -> str { "${home}/Library/Application Support/reel/positions.json" }
+
+fn load_marks(home: str) -> Marks needs { std.sys.Fs } {
+    try { std.json.decode<Marks>(std.sys.Fs.read_text(marks_path(home))?)? } catch {
+        std.sys.IoError { .. } => Marks {}
+        std.Malformed { .. } => Marks {}
+        std.json.Bad { .. } => Marks {}
+    }
+}
+
+/// Near either end there is nothing to go on from.
+fn worth_keeping(at: f64, length: f64) -> bool { at >= 5.0 && (length <= 0.0 || at < length - (length * 0.03).min(20.0).max(3.0)) }
+
+fn Marks.leave(mut m: Marks, id: str, at: f64, length: f64) {
+    let kept: Vec<Mark> = []
+    for x in m.marks { if x.id != id { kept.push(x.clone()) } }
+    if worth_keeping(at, length) { kept.push(Mark { id: id.clone(), at: at.to_u64() }) }
+    m.marks = if kept.len() > KEEP { kept.slice(kept.len() - KEEP, kept.len()) } else { kept }
+}
+
+/// This Mac's own mark, or else how far the account says it got on another device.
+fn Marks.start_of(m: Marks, video: Video) -> f64 {
+    for x in m.marks { if x.id == video.id { return x.at.to_f64() } }
+    let length = seek_target(video.length, 0.0) ?? 0.0
+    let at = length * video.watched.to_f64() / 100.0
+    if length > 0.0 && worth_keeping(at, length) { at } else { 0.0 }
+}
+
+test "a video goes on from where it was left" {
+    let m = Marks {}
+    let v = Video { id: "a", length: "10:00", watched: 50 }
+    assert m.start_of(v) == 300.0
+    m.leave("a", 90.4, 600.0)
+    assert m.start_of(v) == 90.0
+    m.leave("a", 120.0, 600.0)
+    assert m.marks.len() == 1 && m.start_of(v) == 120.0
+}
+
+test "a finished video starts over" {
+    let m = Marks {}
+    m.leave("a", 90.0, 600.0)
+    m.leave("a", 590.0, 600.0)
+    assert m.marks.is_empty()
+    assert m.start_of(Video { id: "a", length: "10:00", watched: 100 }) == 0.0
+    assert m.start_of(Video { id: "live", length: "LIVE", watched: 40 }) == 0.0
+}

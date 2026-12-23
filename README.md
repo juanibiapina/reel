@@ -4,12 +4,13 @@ YouTube in a quiet window: your account, no ads, one player. Written in [Blood](
 
 - **Account:** sign in with a code on Google's own page. The token is kept in `~/Library/Application Support/reel/account.json`, which only you can read, and `reel signout` deletes it. Home, subscriptions and history are yours, and what you watch is reported back so it shows up in your history.
 - **No ads:** signed in, YouTube hands the account the video's own files, up to 4K, and `stream.blood` writes the playlist AVPlayer streams them from. Signed out, or when YouTube doesn't give the account a usable file, `yt-dlp` finds the plain stream. Neither has ads in it, and sponsored videos are left out of the feeds.
+- **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
 - **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is.
 
 | Key | Does |
 |---|---|
 | Space | play or pause |
-| F | full screen, and back |
+| F, or a double click | full screen, and back |
 | ← → | back or on by `skip` seconds |
 | Esc | leave full screen, then the video |
 

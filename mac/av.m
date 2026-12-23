@@ -56,7 +56,8 @@ static void drop_held(void) {
     if (held) { CVPixelBufferRelease(held); held = NULL; }
 }
 
-uint64_t reel_open(const uint8_t *url, size_t len) {
+// Plays url from start seconds in, so the first picture and sound are already the right ones.
+uint64_t reel_open(const uint8_t *url, size_t len, double start) {
     @autoreleasepool {
         NSString *s = [[NSString alloc] initWithBytes:url length:len encoding:NSUTF8StringEncoding];
         NSURL *u = s ? ([s hasPrefix:@"/"] ? [NSURL fileURLWithPath:s] : [NSURL URLWithString:s]) : nil;
@@ -77,6 +78,10 @@ uint64_t reel_open(const uint8_t *url, size_t len) {
             player.preventsDisplaySleepDuringVideoPlayback = YES;
         }
         [player replaceCurrentItemWithPlayerItem:item];
+        if (start > 0) {
+            CMTime slack = CMTimeMakeWithSeconds(0.5, 600);
+            [player seekToTime:CMTimeMakeWithSeconds(start, 600) toleranceBefore:slack toleranceAfter:slack];
+        }
         [player play];
         return 1;
     }
@@ -149,12 +154,30 @@ uint64_t reel_frame(void) {
     }
 }
 
-// The titled window's content rect, then its screen's frame, in AppKit screen points.
+// Takes the title bar, its buttons and the round corners off the main window; 0 until there is one.
+// A window that can be resized may still take the keyboard without a title bar.
+uint64_t reel_undecorate(void) {
+    @autoreleasepool {
+        for (NSWindow *w in NSApp.windows) {
+            if ([w isKindOfClass:NSPanel.class] || !w.visible) continue;
+            NSRect frame = w.frame;
+            NSResponder *focus = w.firstResponder;
+            w.styleMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable |
+                          NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView;
+            [w setFrame:frame display:YES];
+            [w makeFirstResponder:focus];
+            return 1;
+        }
+        return 0;
+    }
+}
+
+// The main window's content rect, then its screen's frame, in AppKit screen points.
 uint64_t reel_geometry(double *out, size_t n) {
     @autoreleasepool {
         if (n < 8) return 0;
         for (NSWindow *w in NSApp.windows) {
-            if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible || !w.screen) continue;
+            if ([w isKindOfClass:NSPanel.class] || !w.visible || !w.screen) continue;
             NSRect c = [w contentRectForFrameRect:w.frame], s = w.screen.frame;
             double v[8] = {c.origin.x, c.origin.y, c.size.width, c.size.height,
                            s.origin.x, s.origin.y, s.size.width, s.size.height};
@@ -194,7 +217,7 @@ void reel_tick_run(uint64_t run) {
     @autoreleasepool {
         if (!tick_link && run) {
             for (NSWindow *w in NSApp.windows) {
-                if (!(w.styleMask & NSWindowStyleMaskTitled) || !w.visible) continue;
+                if ([w isKindOfClass:NSPanel.class] || !w.visible) continue;
                 tick_link = [w displayLinkWithTarget:ticker selector:@selector(tick:)];
                 tick_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
                 [tick_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
