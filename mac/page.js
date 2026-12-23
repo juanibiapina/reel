@@ -2,7 +2,7 @@
   if (location.host !== 'www.youtube.com') return;
   // Advertisements come as fields of the player's answer. Without them the player has none to show.
   const ads = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
-  let asked = 0, held = false, again = 0, seen = false, captioned = false, loaded_at = 0, first;
+  let asked = 0, held = false, again = 0, seen = false, settled = false, moves = 0, moved_at = 0, captioned = false, loaded_at = 0, first;
   const strip = (o) => {
     if (!o || typeof o !== 'object') return o;
     if (Array.isArray(o)) { o.forEach(strip); return o; }
@@ -39,7 +39,7 @@
     volume: start.volume, most: start.most, want: true, captions: !!start.captions,
     caption(on) { reel.captions = on; document.documentElement.classList.toggle('reel-captions', on); },
     play(on) { reel.want = on; const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
-    seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); },
+    seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); settled = true; },
   };
   const say = (m) => window.webkit.messageHandlers.reel.postMessage(m);
   const player = () => document.getElementById('movie_player');
@@ -74,6 +74,15 @@
       loaded_at = performance.now();
       p.loadVideoById(start.id, start.at || 0);
       return;
+    }
+    // YouTube starts a long video 20 seconds before the place it is given, sometimes only once it has
+    // begun, so watch over the first moments and put it right.
+    if (start.at && !settled) {
+      const off = Math.abs(v.currentTime - start.at) > 5;
+      const now = performance.now();
+      if (off && v.readyState >= 1 && now - moved_at > 800 && moves < 4) { moves++; moved_at = now; p.seekTo(start.at, true); }
+      if (off && now - loaded_at < 8000) return;
+      if (v.readyState >= 3 && !v.paused && v.currentTime > start.at + 1.5) settled = true;
     }
     const size = innerWidth + 'x' + innerHeight;
     // The player picks its quality by the size it thinks it has.

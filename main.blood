@@ -260,7 +260,7 @@ fn App.follow(mut s: App) needs { Av } {
     if s.play.seen && s.video is .Some(video) && video.title.is_empty() {
         s.video = .Some(Video { title: page_words(0), channel: page_words(1), ..video.clone() })
     }
-    if (s.play.seen && (s.play.time - s.marked_at).abs() >= 20.0) || (s.play.over && !before.over) { s.mark() }
+    if (s.play.seen && (s.play.time - s.marked_at).abs() >= 20.0) || (s.play.over && !before.over) || (before.playing && !s.play.playing) { s.mark() }
 
     let covering = s.stage.covering(s.now)
     let at = if covering { s.stage.picture(home(s), s.play.aspect, s.stage.grow.sample(s.now).x) } else { home(s) }
