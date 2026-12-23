@@ -7,6 +7,7 @@ extern service Av {
     fn play(on: u64) = "reel_play"
     fn volume(n: u64) = "reel_volume"
     fn max_lines(lines: u64) = "reel_max_lines"
+    fn captions(on: u64) = "reel_captions"
     fn seek(seconds: f64) = "reel_seek"
     fn state(mut out: [f64]) = "reel_state"
     fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"

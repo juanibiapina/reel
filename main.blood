@@ -126,6 +126,7 @@ fn App.apply(mut s: App, move settings: Settings) needs { Av } {
     s.volume = settings.volume
     Av.volume(s.volume)
     Av.max_lines(settings.max_height)
+    Av.captions(if settings.captions { 1 } else { 0 })
     s.trouble = if settings.problems.is_empty() { "" } else { "settings.toml: ${std.text.join(settings.problems, "; ")}" }
     s.settings = settings
 }

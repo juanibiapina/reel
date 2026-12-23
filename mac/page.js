@@ -2,7 +2,7 @@
   if (location.host !== 'www.youtube.com') return;
   // Advertisements come as fields of the player's answer. Without them the player has none to show.
   const ads = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
-  let asked = 0, held = false, again = 0, seen = false, loaded_at = 0, first;
+  let asked = 0, held = false, again = 0, seen = false, captioned = false, loaded_at = 0, first;
   const strip = (o) => {
     if (!o || typeof o !== 'object') return o;
     if (Array.isArray(o)) { o.forEach(strip); return o; }
@@ -36,7 +36,8 @@
 
   const start = window.__reelStart || { volume: 100, most: 0 };
   const reel = window.__reel = {
-    volume: start.volume, most: start.most, want: true,
+    volume: start.volume, most: start.most, want: true, captions: !!start.captions,
+    caption(on) { reel.captions = on; document.documentElement.classList.toggle('reel-captions', on); },
     play(on) { reel.want = on; const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
     seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); },
   };
@@ -52,7 +53,7 @@
     '#movie_player,#movie_player .html5-video-container,#movie_player video{visibility:visible!important}' +
     '#movie_player .html5-video-container{position:absolute!important;inset:0!important;width:100%!important;height:100%!important}' +
     '#movie_player video{position:absolute!important;left:0!important;top:0!important;width:100%!important;height:100%!important;object-fit:contain!important}' +
-    '#movie_player .caption-window,#movie_player .caption-window *{visibility:visible!important}';
+    'html.reel-captions #movie_player .caption-window,html.reel-captions #movie_player .caption-window *{visibility:visible!important}';
   const addStyle = () => (document.head || document.documentElement).appendChild(style);
   if (document.documentElement) addStyle(); else document.addEventListener('readystatechange', addStyle, { once: true });
 
@@ -82,6 +83,10 @@
       const q = p.getAvailableQualityLevels().find((x) => lines[x] && (!reel.most || lines[x] <= reel.most));
       if (q && q !== best) { best = q; p.setPlaybackQualityRange(q, q); }
     }
+    // YouTube keeps this choice per browser and not in the account, so for reel the settings file has it.
+    if (document.documentElement.classList.contains('reel-captions') !== reel.captions) reel.caption(reel.captions);
+    if (!reel.captions && p.getOption && p.setOption && (p.getOption('captions', 'track') || {}).languageCode) p.setOption('captions', 'track', {});
+    if (reel.captions && !captioned && p.toggleSubtitlesOn) { captioned = true; p.toggleSubtitlesOn(); }
     const auto = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
     if (auto) auto.click();
     // A last resort for an advertisement that got through: go to its end.

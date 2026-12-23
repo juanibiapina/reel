@@ -149,7 +149,7 @@ static NSString *wanted;
 static NSDictionary *heard;
 static double heard_at;
 static bool pictured, over, stopped;
-static int volume = 100, most_lines, opened;
+static int volume = 100, most_lines, captions, opened;
 
 @implementation ReelPage
 // Now and then Google puts a page of its own in the way, to see that a person is there.
@@ -211,7 +211,7 @@ void reel_open(const uint8_t *id_, size_t len, double start) {
         pictured = over = stopped = false;
         WKUserContentController *c = page.configuration.userContentController;
         [c removeAllUserScripts];
-        NSString *settings = [NSString stringWithFormat:@"window.__reelStart={n:%d,id:'%@',at:%d,volume:%d,most:%d};", ++opened, wanted, (int)start, volume, most_lines];
+        NSString *settings = [NSString stringWithFormat:@"window.__reelStart={n:%d,id:'%@',at:%d,volume:%d,most:%d,captions:%s};", ++opened, wanted, (int)start, volume, most_lines, captions ? "true" : "false"];
         [c addUserScript:[[WKUserScript alloc] initWithSource:[settings stringByAppendingString:page_script()]
                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
         NSString *url = [NSString stringWithFormat:@"https://www.youtube.com/watch?v=%@&t=%ds", wanted, (int)start];
@@ -256,6 +256,13 @@ void reel_max_lines(uint64_t n) {
     @autoreleasepool {
         most_lines = (int)n;
         tell_page([NSString stringWithFormat:@"__reel.most=%d", most_lines]);
+    }
+}
+
+void reel_captions(uint64_t on) {
+    @autoreleasepool {
+        captions = on != 0;
+        tell_page(captions ? @"__reel.caption(true)" : @"__reel.caption(false)");
     }
 }
 
