@@ -166,6 +166,15 @@ void reel_browser(const uint8_t *url, size_t len) {
     }
 }
 
+void reel_copy(const uint8_t *text, size_t len) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:len encoding:NSUTF8StringEncoding];
+        if (!s) return;
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:s forType:NSPasteboardTypeString];
+    }
+}
+
 // Turns the main run loop once; a window does this by itself, the windowless preview must not forget.
 void reel_turn(void) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.004]]; }
 

@@ -1,15 +1,11 @@
-/// Watching: the picture, and under it one bar that never moves and never covers it.
+/// Watching: the picture, and under it one bar that never moves and never covers it. What else there is to
+/// the video is in `beside.blood`.
 namespace reel
 
 const BAR: f32 = 48.0
 const SCRUB_PAD: f32 = 20.0
 
 fn ink(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
-
-/// The picture's place in the window.
-fn home(s: App) -> Rect {
-    Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }.fit(s.play.aspect)
-}
 
 /// A layer over the whole window whose content starts at `r`.
 fn at(r: Rect) -> ui.Box {
@@ -59,7 +55,7 @@ fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, move msg:
 }
 
 /// Click or drag anywhere on the line to go there.
-fn scrubber(mut v: ui.View<Msg>, p: Playback, width: f32) {
+fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, width: f32) {
     let done = if p.duration > 0.0 { (p.time / p.duration).to_f32().min(1.0) } else { 0.0 }
     let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
     let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0.18)), clip_children: true })
@@ -77,36 +73,51 @@ fn scrubber(mut v: ui.View<Msg>, p: Playback, width: f32) {
                 v.rect("fill", ui.Box { w: .Fixed(width * done), h: .Fill, style: fill })
             }
         }
+        // A gap where each chapter starts.
+        for i in 0..chapters.len() {
+            if chapters[i].at <= 0.0 || p.duration <= 0.0 { continue }
+            v.col_ix(i, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: width * (chapters[i].at / p.duration).to_f32().min(1.0) - 1.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.decorative()
+                v.rect("gap", ui.Box { w: .Fixed(2.0), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) })
+            }
+        }
     }
 }
 
 fn bar(mut v: ui.View<Msg>, s: App) {
     let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
-    // Everything on the row but the scrubber: three buttons, two times and the five gaps.
-    let rest: f32 = 3.0 * 36.0 + 2.0 * 56.0 + 5.0 * 12.0
+    // Everything on the row but the scrubber: four buttons, two times and the six gaps.
+    let rest: f32 = 4.0 * 36.0 + 2.0 * 56.0 + 6.0 * 12.0
     v.stack("bar", at(Rect { y: s.size.h - BAR })) { mut v =>
         v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
             icon_button(mut v, "back", "Back", "chevron.left", .Back)
             let on = s.play.playing
             icon_button(mut v, "play", if on { "Pause" } else { "Play" }, if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
             v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
-            scrubber(mut v, s.play, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
+            scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
+            icon_button(mut v, "panel", if s.beside.open { "Hide details and comments" } else { "Details and comments" }, if s.beside.open { "sidebar.trailing" } else { "text.bubble" }, .Panel)
             icon_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .ToggleFull)
         }
     }
 }
 
 fn watch(mut v: ui.View<Msg>, s: App) {
-    v.key(.Space, ui.Mods {}, .TogglePlay)
-    v.key(.Char { ch: 'f' }, ui.Mods {}, .ToggleFull)
-    v.key(.Left, ui.Mods {}, .Seek(-s.settings.skip.to_f64()))
-    v.key(.Right, ui.Mods {}, .Seek(s.settings.skip.to_f64()))
-    v.key(.Escape, ui.Mods {}, .Back)
-    picture(mut v, s, home(s))
-    v.stack("tap", at(home(s))) { mut v =>
-        v.stack("area", ui.Box { w: .Fixed(home(s).w), h: .Fixed(home(s).h) }) { mut v => v.on_click(.Tap) }
+    // A comment has spaces in it, and arrows move through it.
+    if !s.beside.writing {
+        v.key(.Space, ui.Mods {}, .TogglePlay)
+        v.key(.Char { ch: 'f' }, ui.Mods {}, .ToggleFull)
+        v.key(.Char { ch: 'i' }, ui.Mods {}, .Panel)
+        v.key(.Left, ui.Mods {}, .Seek(-s.settings.skip.to_f64()))
+        v.key(.Right, ui.Mods {}, .Seek(s.settings.skip.to_f64()))
+        v.key(.Escape, ui.Mods {}, .Back)
     }
+    let r = picture_rect(s)
+    picture(mut v, s, r)
+    v.stack("tap", at(r)) { mut v =>
+        v.stack("area", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v => v.on_click(.Tap) }
+    }
+    panel(mut v, s)
     bar(mut v, s)
 }
 

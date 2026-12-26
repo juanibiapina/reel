@@ -309,6 +309,30 @@ uint64_t reel_words(uint64_t which, uint8_t *out, size_t n) {
     }
 }
 
+// Posts a comment on the open video, or an answer to one, in the name of the page's login. How it went is
+// for reel_posted: 0 not known yet, 1 posted, 2 refused, 3 nobody is signed in to the page.
+static uint64_t posted;
+static NSString *text_of(const uint8_t *p, size_t n) { return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @""; }
+void reel_post(uint64_t answers, const uint8_t *about, size_t about_len, const uint8_t *text, size_t text_len) {
+    @autoreleasepool {
+        posted = 0;
+        NSDictionary *body = @{answers ? @"createReplyParams" : @"createCommentParams": text_of(about, about_len), @"commentText": text_of(text, text_len)};
+        [page callAsyncJavaScript:@"return await __reel.post(way, body)"
+                        arguments:@{@"way": answers ? @"comment/create_comment_reply" : @"comment/create_comment", @"body": body}
+                          inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                completionHandler:^(id said, NSError *e) {
+            posted = e ? 2 : [said isEqual:@"ok"] ? 1 : [said isEqual:@"signin"] ? 3 : 2;
+            reel_wake();
+        }];
+    }
+}
+
+uint64_t reel_posted(void) {
+    uint64_t how = posted;
+    posted = 0;
+    return how;
+}
+
 // Puts the picture at x, y, w, h (points from the top left) of the main window, or of the window
 // that covers the display. Moving between the two happens in one step, where both show the same.
 void reel_surface(uint64_t cover, double x, double y, double w, double h) {

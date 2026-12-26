@@ -116,6 +116,7 @@ fn side_bar(mut v: ui.View<Msg>, s: App) {
             v.row("find", ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0, specified: true } }) { mut v =>
                 v.field("search", "Search YouTube", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field }, { move text => .Query(move text) })
                 v.on_key(.Enter, ui.Mods {}, .Show(.Search))
+                v.on_key(.Escape, ui.Mods {}, .LeaveField)
             }
         } else { v.rect("find", ui.Box { h: .Fixed(10.0) }) }
         v.scroll("places", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 16.0, specified: true } }) { mut v =>
@@ -211,6 +212,15 @@ fn App.heading(s: App) -> (str, str) {
     }
 }
 
+fn subscribe_button(mut v: ui.View<Msg>, on: bool) {
+    let button = v.style(ui.Style {
+        radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        bg: .Some(ink(if on { 0.045 } else { 0.95 })), hover_bg: .Some(ink(if on { 0.07 } else { 1.0 })), pressed_bg: .Some(ink(if on { 0.1 } else { 0.8 }))
+        color: .Some(if on { ink(0.95) } else { ui.Color.from_rgb(0x0e0e10, 1.0) })
+    })
+    v.button_styled("subscribe", if on { "Unsubscribe" } else { "Subscribe" }, button, .Subscribe(!on))
+}
+
 fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
     let (title, about) = s.heading()
     let big = text_style(mut v, 22.0, ui.FACE_SEMIBOLD, 0.95)
@@ -231,12 +241,7 @@ fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
             if !s.sections.is_empty() { word_button(mut v, "seen", "Mark all seen", .Dismiss("")) }
         }
         if own && s.signed_in {
-            let button = v.style(ui.Style {
-                radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
-                bg: .Some(ink(if c.subscribed { 0.045 } else { 0.95 })), hover_bg: .Some(ink(if c.subscribed { 0.07 } else { 1.0 })), pressed_bg: .Some(ink(if c.subscribed { 0.1 } else { 0.8 }))
-                color: .Some(if c.subscribed { ink(0.95) } else { ui.Color.from_rgb(0x0e0e10, 1.0) })
-            })
-            v.button_styled("subscribe", if c.subscribed { "Unsubscribe" } else { "Subscribe" }, button, .Subscribe(!c.subscribed))
+            subscribe_button(mut v, c.subscribed)
         }
     }
 }

@@ -4,6 +4,7 @@ YouTube in a quiet window: your account, what's new from your channels, no ads, 
 
 - **New:** what each of your channels put up since the last video of theirs you watched. Your channels are your subscriptions and those you watched at least twice lately. When you haven't watched any of a subscription's latest videos, it shows the last two weeks. Mark a channel seen to clear it until its next video.
 - **Your library down the side:** what you left halfway, history, Watch Later, liked videos, playlists, and every channel with its count of new videos. For You has YouTube's recommendations.
+- **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
 - **Account:** reel is for one signed in person. The lists come through a code sign in, the way a TV does it (`~/Library/Application Support/reel/account.json`, which only you can read). The video plays through YouTube's own page, which has a login of its own in reel's WebKit store. `reel signout` forgets both.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
 - **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
@@ -14,8 +15,9 @@ YouTube in a quiet window: your account, what's new from your channels, no ads, 
 |---|---|
 | Space, or a click | play or pause |
 | F, or a double click | full screen, and back |
+| I | the panel beside the video, and away again |
 | ← → | back or on by `skip` seconds |
-| Esc | leave full screen, then the video, then the page |
+| Esc | leave full screen, then the panel, then the video, then the page |
 | ⌘1 to ⌘7 | New, For You and the library, in the order of the side |
 | ⌘F, ⌘R | search, and ask YouTube again |
 
@@ -60,6 +62,7 @@ reel --parse answer.json           # the videos in a saved answer
 | `main.blood` | the state, the messages and the window loop |
 | `browse.blood`, `watch.blood` | the two screens |
 | `library.blood` | your channels, what is new from each, and how a page is laid out |
+| `beside.blood`, `details.blood` | the panel beside the video, and what YouTube knows of it |
 | `stage.blood` | full screen |
 | `youtube.blood`, `account.blood` | the lists: YouTube's TV API and its sign in |
 | `work.blood` | the worker threads |

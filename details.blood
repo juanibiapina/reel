@@ -1,0 +1,261 @@
+/// Everything YouTube has around a video: who made it, what they say of it, its chapters, the comments
+/// and where it is saved. What the panel in `beside.blood` shows.
+namespace reel
+
+@derive(Copy, Eq, Show)
+enum Rating { None, Like, Dislike }
+
+@derive(Eq, Show)
+struct Chapter { title: str, at: f64 }
+
+struct Details {
+    id: str
+    title: str = ""
+    /// "506,776 views · Published on Dec 12, 2026"
+    facts: str = ""
+    channel: Channel = Channel { id: "" }
+    subscribers: str = ""
+    likes: str = ""
+    rating: Rating = .None
+    chapters: Vec<Chapter> = []
+    about: str = ""
+    comment_count: str = ""
+    /// Where the comments start, in YouTube's two orders. Empty when they are turned off.
+    top: str = ""
+    newest: str = ""
+    related: Vec<Video> = []
+}
+
+/// `parent` is the comment this one answers.
+@derive(Eq, Show)
+struct Comment {
+    id: str, author: str = "", avatar: str = "", age: str = "", text: str = "", likes: str = "", liked: bool = false
+    replies: u64 = 0, replies_at: str = "", parent: str = ""
+}
+
+/// A playlist of yours, and whether the video is in it.
+@derive(Eq, Show)
+struct Shelf { id: str, title: str, holds: bool }
+
+/// The first value under `key`, however deep, as JSON of its own. `{}` when there is none.
+fn part(c: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad } {
+    let found: Vec<u8> = []
+    if !seek_key(c, key, mut found)? { found = std.bytes.of_str("{}") }
+    found
+}
+
+fn seek_key(c: std.json.Cursor, key: str, mut found: Vec<u8>) -> bool fails { std.json.Bad } {
+    match c.kind()? {
+        .Object => {
+            let fields = c
+            while fields.next_field()? is .Some(f) {
+                let name = std.text.from_utf8_slice(f.key_raw) catch { std.Malformed { .. } => "" }
+                if name == key {
+                    let copy = std.bytes.Bytes.new()
+                    copy.push_bytes(f.value.raw()?)
+                    found = std.bytes.Bytes.into_vec(move copy)
+                    return true
+                }
+                if seek_key(f.value, key, mut found)? { return true }
+            }
+        }
+        .Array => {
+            let items = c
+            while items.next_elem()? is .Some(item) { if seek_key(item, key, mut found)? { return true } }
+        }
+        _ => {}
+    }
+    false
+}
+
+fn fetch_details(id: str, token: str, locale: Locale) -> Details needs { Net } fails { Trouble } {
+    let answer = fetch("${API}next", request("\"videoId\":${quoted(id)}", locale), token)?
+    let d = read_details(id, answer) catch { std.json.Bad { .. } => fail .Unreadable }
+    let seen: Set<str> = Set.new()
+    seen.insert(id.clone())
+    let (related, _) = read_page(answer, mut seen)?
+    d.related = related
+    d
+}
+
+fn read_details(id: str, answer: [u8]) -> Details fails { std.json.Bad } {
+    let all = std.json.Cursor.new(answer)
+    let d = Details { id: id.clone() }
+    let head = part(all, "videoDescriptionHeaderRenderer")?
+    d.title = words(std.json.Cursor.new(head), "title")?
+    d.facts = joined(words(std.json.Cursor.new(head), "views")?, words(std.json.Cursor.new(head), "publishDate")?)
+    let owner = part(all, "videoOwnerRenderer")?
+    let picture = text_at(std.json.Cursor.new(owner), "thumbnail.thumbnails.1.url")?
+    d.channel.name = words(std.json.Cursor.new(owner), "title")?.trim().clone()
+    d.channel.avatar = if picture.starts_with("//") { "https:${picture}" } else { picture }
+    d.subscribers = words(std.json.Cursor.new(owner), "subscriberCountText")?
+    let subscribe = part(all, "subscribeButtonRenderer")?
+    d.channel.id = text_at(std.json.Cursor.new(subscribe), "channelId")?
+    d.channel.subscribed = std.json.Cursor.new(subscribe).bool_or("subscribed", false)?
+    let like = part(all, "likeButtonRenderer")?
+    d.likes = words(std.json.Cursor.new(like), "likeCountText")?
+    d.rating = match text_at(std.json.Cursor.new(like), "likeStatus")? { "LIKE" => .Like, "DISLIKE" => .Dislike, _ => .None }
+    let list = part(all, "macroMarkersListEntity")?
+    if text_at(std.json.Cursor.new(list), "markersList.markerType")? == "MARKER_TYPE_CHAPTERS" {
+        if dig(std.json.Cursor.new(list), "markersList.markers")? is .Some(marks) {
+            while marks.next_elem()? is .Some(m) { d.chapters.push(Chapter { title: words(m, "title")?, at: number_at(m, "startMillis")?.to_f64() / 1000.0 }) }
+        }
+    }
+    d.about = words(std.json.Cursor.new(part(all, "expandableVideoDescriptionBodyRenderer")?), "descriptionBodyText")?
+    if dig(all, "engagementPanels")? is .Some(panels) {
+        while panels.next_elem()? is .Some(p) {
+            if text_at(p, "engagementPanelSectionListRenderer.panelIdentifier")? != "comment-item-section" { continue }
+            let title = "engagementPanelSectionListRenderer.header.engagementPanelTitleHeaderRenderer"
+            d.comment_count = words(p, "${title}.contextualInfo")?
+            let orders = "${title}.menu.sortFilterSubMenuRenderer.subMenuItems"
+            d.top = text_at(p, "${orders}.0.continuation.reloadContinuationData.continuation")?
+            d.newest = text_at(p, "${orders}.1.continuation.reloadContinuationData.continuation")?
+            if d.top.is_empty() { d.top = text_at(std.json.Cursor.new(part(p, "reloadContinuationData")?), "continuation")? }
+        }
+    }
+    d
+}
+
+/// A page of comments, or of the answers to `parent`, and where the next page starts.
+fn fetch_comments(at: str, parent: str, token: str, locale: Locale) -> (Vec<Comment>, str) needs { Net } fails { Trouble } {
+    let answer = fetch("${API}next", request("\"continuation\":${quoted(at)}", locale), token)?
+    read_comments(answer, parent) catch { std.json.Bad { .. } => fail .Unreadable }
+}
+
+fn read_comments(answer: [u8], parent: str) -> (Vec<Comment>, str) fails { std.json.Bad } {
+    let out: Vec<Comment> = []
+    let at = "continuationContents.itemSectionContinuation"
+    let all = std.json.Cursor.new(answer)
+    if dig(all, "${at}.contents")? is .Some(items) {
+        while items.next_elem()? is .Some(item) {
+            // The answers come after the comment they answer.
+            let .Some(c) = dig(item, "commentThreadRenderer.comment.commentRenderer")? else { continue }
+            let replies = number_at(c, "replyCount")?
+            let replies_at = if replies > 0 { text_at(std.json.Cursor.new(part(c, "reloadContinuationData")?), "continuation")? } else { "" }
+            out.push(Comment {
+                id: text_at(c, "commentId")?, author: words(c, "authorText")?, avatar: text_at(c, "authorThumbnail.thumbnails.1.url")?
+                age: words(c, "publishedTimeText")?, text: words(c, "contentText")?, likes: words(c, "voteCount")?, liked: c.bool_or("isLiked", false)?
+                replies, replies_at, parent: parent.clone()
+            })
+        }
+    }
+    (out, text_at(all, "${at}.continuations.0.nextContinuationData.continuation")?)
+}
+
+fn rate(id: str, to: Rating, token: str, locale: Locale) needs { Net } fails { Trouble } {
+    let way = match to { .Like => "like", .Dislike => "dislike", .None => "removelike" }
+    let _ = fetch("${API}like/${way}", request("\"target\":{\"videoId\":${quoted(id)}}", locale), token)?
+}
+
+fn fetch_shelves(id: str, token: str, locale: Locale) -> Vec<Shelf> needs { Net } fails { Trouble } {
+    let answer = fetch("${API}playlist/get_add_to_playlist", request("\"videoIds\":[${quoted(id)}],\"excludeWatchLater\":false", locale), token)?
+    read_shelves(answer) catch { std.json.Bad { .. } => fail .Unreadable }
+}
+
+fn read_shelves(answer: [u8]) -> Vec<Shelf> fails { std.json.Bad } {
+    let out: Vec<Shelf> = []
+    let all = std.json.Cursor.new(part(std.json.Cursor.new(answer), "playlists")?)
+    if all.kind()? is .Array {
+        while all.next_elem()? is .Some(p) {
+            let at = "playlistAddToOptionRenderer"
+            let id = text_at(p, "${at}.playlistId")?
+            if !id.is_empty() { out.push(Shelf { id, title: words(p, "${at}.title")?, holds: text_at(p, "${at}.containsSelectedVideos")? == "ALL" }) }
+        }
+    }
+    out
+}
+
+fn put_on_shelf(id: str, shelf: str, on: bool, token: str, locale: Locale) needs { Net } fails { Trouble } {
+    let change = if on { "\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\"" } else { "\"action\":\"ACTION_REMOVE_VIDEO_BY_VIDEO_ID\",\"removedVideoId\"" }
+    let answer = fetch("${API}browse/edit_playlist", request("\"playlistId\":${quoted(shelf)},\"actions\":[{${change}:${quoted(id)}}]", locale), token)?
+    if refused(answer) { fail .Refused { status: 200 } }
+}
+
+/// YouTube also says no with a yes for a status.
+fn refused(answer: [u8]) -> bool { (std.text.from_utf8_slice(answer) catch { std.Malformed { .. } => "" }).contains("STATUS_FAILED") }
+
+fn like_comment(video: str, comment: str, on: bool, token: str, locale: Locale) needs { Net } fails { Trouble } {
+    let answer = fetch("${API}comment/perform_comment_action", request("\"actions\":[${quoted(vote_message(video, comment, on))}]", locale), token)?
+    if refused(answer) { fail .Refused { status: 200 } }
+}
+
+/// YouTube's own binary messages, as its website puts them together. In the first, 5 is a like, and 6
+/// would delete the comment.
+fn vote_message(video: str, comment: str, on: bool) -> str {
+    let b = std.bytes.Bytes.new()
+    put_number(mut b, 1, 5)
+    put_number(mut b, 2, 2)
+    put_text(mut b, 3, comment)
+    put_text(mut b, 5, video)
+    put_number(mut b, 6, 1)
+    put_number(mut b, 7, if on { 0 } else { 1 })
+    sealed(b)
+}
+
+/// What a new comment is about: the video, or a comment under it.
+fn comment_message(video: str, parent: str) -> str {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, 2, video)
+    if !parent.is_empty() { put_text(mut b, 4, parent) }
+    // A message within: its number 1 is 0.
+    put_text(mut b, 5, "\u{8}\u{0}")
+    put_number(mut b, 10, 7)
+    sealed(b)
+}
+
+fn put_varint(mut b: std.bytes.Bytes, n: u64) {
+    let rest = n
+    while rest >= 128 { b.push_byte((rest % 128 + 128).to_u8()); rest = rest / 128 }
+    b.push_byte(rest.to_u8())
+}
+
+fn put_number(mut b: std.bytes.Bytes, field: u64, n: u64) { put_varint(mut b, field * 8); put_varint(mut b, n) }
+
+fn put_text(mut b: std.bytes.Bytes, field: u64, s: str) { put_varint(mut b, field * 8 + 2); put_varint(mut b, s.len()); b.push_str(s) }
+
+fn sealed(b: std.bytes.Bytes) -> str { std.enc.base64_str(b.view_of(), .Url).replace("=", "%3D") }
+
+/// The times named in a text, such as 1:05, each once.
+fn moments(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { i += 1; continue }
+        let end = i
+        while end < text.len() && (std.text.is_ascii_digit(text.byte(end)) || (text.byte(end) == ':' && end + 1 < text.len() && std.text.is_ascii_digit(text.byte(end + 1)))) { end += 1 }
+        let t = text[i..end].clone()
+        let parts = t.split(":")
+        let fits = parts.len() == 2 || parts.len() == 3
+        for k in 0..parts.len() { if parts[k].len() > 2 || (k > 0 && parts[k].len() != 2) { fits = false } }
+        if fits && !out.contains(t) { out.push(t) }
+        i = end
+    }
+    out
+}
+
+/// The first web address in a line.
+fn link_in(line: str) -> Option<str> {
+    let from = line.find("http") catch { _ => return .None }
+    let end = line.find_from(" ", from) catch { _ => line.len() }
+    let url = line[from..end]
+    if url.starts_with("https://") || url.starts_with("http://") { .Some(url.clone()) } else { .None }
+}
+
+test "the messages are the ones YouTube's website sends" {
+    assert vote_message("pAUPv4Ne4Nk", "Ugz", true) == "CAUQAhoDVWd6KgtwQVVQdjROZTROazABOAA%3D"
+    assert vote_message("pAUPv4Ne4Nk", "Ugz", false) == "CAUQAhoDVWd6KgtwQVVQdjROZTROazABOAE%3D"
+    assert comment_message("pAUPv4Ne4Nk", "") == "EgtwQVVQdjROZTROayoCCABQBw%3D%3D"
+}
+
+test "times and links are found in a text" {
+    assert moments("at 1:05 and 1:02:03, 1:05 again, not 10:5 or 123:45 or 16:9") == ["1:05", "1:02:03"]
+    assert link_in("► https://youtu.be/x more") == .Some("https://youtu.be/x") && link_in("no link, only http") == .None
+}
+
+test "a comment is read with its answers' address, and the one answered is left out" {
+    let json = """
+{"continuationContents":{"itemSectionContinuation":{"contents":[{"commentRenderer":{"commentId":"P"}},{"commentThreadRenderer":{"comment":{"commentRenderer":{"commentId":"C","authorText":{"simpleText":"@a"},"contentText":{"runs":[{"text":"one "},{"text":"two"}]},"isLiked":true,"voteCount":{"simpleText":"1.9K"},"replyCount":18,"detailViewEndpoint":{"x":[{"reloadContinuationData":{"continuation":"R"}}]}}}}}],"continuations":[{"nextContinuationData":{"continuation":"N"}}]}}}
+"""
+    let (found, next) = read_comments(std.bytes.of_str(json), "P")?
+    assert next == "N" && found == [Comment { id: "C", author: "@a", text: "one two", likes: "1.9K", liked: true, replies: 18, replies_at: "R", parent: "P" }]
+}

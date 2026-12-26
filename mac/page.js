@@ -41,6 +41,21 @@
     play(on) { reel.want = on; const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
     seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); settled = true; },
   };
+  // YouTube's apps for a TV can't post comments, so this does it the way this page would.
+  reel.post = async (way, body) => {
+    const key = (document.cookie.match(/(?:^|; )(?:SAPISID|__Secure-3PAPISID)=([^;]+)/) || [])[1];
+    if (!key || !window.ytcfg) return 'signin';
+    const now = Math.floor(Date.now() / 1000);
+    const sum = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(now + ' ' + key + ' ' + location.origin));
+    const hash = [...new Uint8Array(sum)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const answer = await fetch('/youtubei/v1/' + way + '?prettyPrint=false', {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', Authorization: 'SAPISIDHASH ' + now + '_' + hash, 'X-Goog-AuthUser': String(ytcfg.get('SESSION_INDEX') || 0), 'X-Origin': location.origin },
+      body: stringify({ context: ytcfg.get('INNERTUBE_CONTEXT'), ...body }),
+    });
+    if (answer.status === 401 || answer.status === 403) return 'signin';
+    return answer.ok && !(await answer.text()).includes('STATUS_FAILED') ? 'ok' : 'refused ' + answer.status;
+  };
   const say = (m) => window.webkit.messageHandlers.reel.postMessage(m);
   const player = () => document.getElementById('movie_player');
   const video = () => document.querySelector('#movie_player video.html5-main-video') || document.querySelector('#movie_player video');

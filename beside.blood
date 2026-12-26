@@ -1,0 +1,536 @@
+/// Beside the video, when asked for: a panel with what `details.blood` knows of it. The picture moves over
+/// to make room and is never covered.
+namespace reel
+
+const PANEL: f32 = 400.0
+const PANEL_PAD: f32 = 20.0
+/// In a window narrower than this the panel goes under the picture.
+const WIDE: f32 = 860.0
+
+@derive(Copy, Eq, Show)
+enum Tab { Comments, Chapters, About, Related }
+
+struct Beside {
+    open: bool = false
+    /// How much of the panel is in view, from 0 to 1.
+    slide: ui.motion.Track = ui.motion.Track.rest(0.0)
+    tab: Tab = .Comments
+    details: Option<Details> = .None
+    comments: Vec<Comment> = []
+    newest: bool = false
+    /// Where the next comments start, and whether they are on their way.
+    more: str = ""
+    fetching: bool = false
+    /// The page asked for last. An answer to another one comes from an order no longer shown.
+    awaited: str = ""
+    /// The comments whose answers are shown.
+    unfolded: Set<str> = Set.new()
+    /// Your playlists, while choosing one.
+    shelves: Vec<Shelf> = []
+    choosing: bool = false
+    draft: str = ""
+    /// The comment being answered.
+    answering: Option<Comment> = .None
+    posting: bool = false
+    /// Whether the keyboard is in the field, so keys are words and not commands.
+    writing: bool = false
+    /// What went wrong or right with the last thing asked for.
+    note: str = ""
+}
+
+/// The panel's place in the window, all the way open.
+fn panel_rect(s: App) -> Rect {
+    let h = (s.size.h - BAR).max(1.0)
+    if s.size.w >= WIDE { return Rect { x: s.size.w - PANEL, y: 0.0, w: PANEL, h } }
+    let picture = (s.size.w / s.play.aspect).min(h * 0.5)
+    Rect { x: 0.0, y: picture, w: s.size.w, h: h - picture }
+}
+
+/// The picture's place, on its way between the whole window and what the panel leaves of it.
+fn picture_rect(s: App) -> Rect {
+    let whole = Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }.fit(s.play.aspect)
+    let t = s.beside.slide.sample(s.now).x
+    if t <= 0.0 { return whole }
+    let p = panel_rect(s)
+    let left = if s.size.w >= WIDE { Rect { w: s.size.w - p.w, h: p.h } } else { Rect { w: s.size.w, h: p.y } }
+    whole.mix(left.fit(s.play.aspect), t)
+}
+
+fn App.see_writing(mut s: App, keyboard: ui.Id) { s.beside.writing = if s.video is .Some(v) { keyboard == draft_field(v.id) } else { false } }
+
+fn App.show_panel(mut s: App, on: bool) {
+    if s.beside.open == on { return }
+    s.beside.open = on
+    s.beside.slide.retarget(if on { 1.0 } else { 0.0 }, .Spring(settling(320)), s.now, 0.0005)
+    s.need_tab()
+}
+
+/// Comments are asked for once somebody looks at them.
+fn App.need_tab(mut s: App) {
+    if s.beside.open && s.beside.tab is .Comments && s.beside.comments.is_empty() && !s.beside.fetching && s.beside.details is .Some(d) {
+        let at = if s.beside.newest && !d.newest.is_empty() { d.newest.clone() } else { d.top.clone() }
+        if !at.is_empty() { s.ask_comments(at, "") }
+    }
+    s.want_pictures()
+}
+
+fn App.ask_comments(mut s: App, at: str, parent: str) {
+    let .Some(video) = s.video.clone() else { return }
+    s.beside.fetching = true
+    if parent.is_empty() { s.beside.awaited = at.clone() }
+    s.jobs.push(.Comments { video: video.id.clone(), at: at.clone(), parent: parent.clone(), locale: s.locale() })
+}
+
+fn App.on_screen(s: App, id: str) -> bool { if s.video is .Some(v) { v.id == id } else { false } }
+
+fn App.hear_details(mut s: App, move d: Details) {
+    if !s.on_screen(d.id) { return }
+    if s.beside.tab is .Chapters && d.chapters.is_empty() { s.beside.tab = .Comments }
+    s.beside.details = .Some(move d)
+    s.need_tab()
+}
+
+fn App.hear_comments(mut s: App, video: str, at: str, parent: str, more: str, found: Vec<Comment>) {
+    if !s.on_screen(video) || (parent.is_empty() && at != s.beside.awaited) { return }
+    s.beside.fetching = false
+    if parent.is_empty() {
+        for c in found { if !s.beside.comments.contains(c) { s.beside.comments.push(c.clone()) } }
+        s.beside.more = more.clone()
+    } else {
+        let all: Vec<Comment> = []
+        for c in s.beside.comments {
+            all.push(c.clone())
+            if c.id == parent { for x in found { all.push(x.clone()) } }
+        }
+        s.beside.comments = move all
+    }
+    s.want_pictures()
+}
+
+fn App.rate(mut s: App, to: Rating) {
+    if s.beside.details is .Some(d) {
+        let next: Rating = if d.rating == to { .None } else { to }
+        s.jobs.push(.Rate { video: d.id.clone(), to: next, locale: s.locale() })
+        s.beside.details = .Some(Details { rating: next, ..d.clone() })
+    }
+}
+
+fn App.like_comment(mut s: App, id: str) {
+    let .Some(video) = s.video.clone() else { return }
+    for i in 0..s.beside.comments.len() {
+        if s.beside.comments[i].id != id { continue }
+        let on = !s.beside.comments[i].liked
+        s.beside.comments[i].liked = on
+        s.jobs.push(.LikeComment { video: video.id.clone(), comment: id.clone(), on, locale: s.locale() })
+    }
+}
+
+fn App.unfold(mut s: App, id: str) {
+    if s.beside.unfolded.contains(id) { s.beside.unfolded.remove(id); return }
+    s.beside.unfolded.insert(id.clone())
+    let known = false
+    let at = ""
+    for c in s.beside.comments { if c.parent == id { known = true }; if c.id == id { at = c.replies_at.clone() } }
+    if !known && !at.is_empty() { s.ask_comments(at, id) }
+}
+
+fn App.save_to(mut s: App, shelf: str) {
+    let .Some(video) = s.video.clone() else { return }
+    for i in 0..s.beside.shelves.len() {
+        if s.beside.shelves[i].id != shelf { continue }
+        let on = !s.beside.shelves[i].holds
+        s.beside.shelves[i].holds = on
+        s.jobs.push(.Shelve { video: video.id.clone(), shelf: shelf.clone(), on, locale: s.locale() })
+    }
+}
+
+fn App.send_comment(mut s: App) needs { Av } {
+    let text = s.beside.draft.trim().clone()
+    let .Some(video) = s.video.clone() else { return }
+    if text.is_empty() || s.beside.posting { return }
+    s.beside.posting = true
+    s.beside.note = ""
+    // An answer to an answer goes under the comment that started it.
+    let under = if s.beside.answering is .Some(c) { if c.parent.is_empty() { c.id.clone() } else { c.parent.clone() } } else { "" }
+    Av.post(if under.is_empty() { 0 } else { 1 }, comment_message(video.id, under), text)
+}
+
+/// Takes in how posting went. The words stay in the field unless they were posted.
+fn App.hear_posted(mut s: App, how: u64) {
+    if how == 0 || !s.beside.posting { return }
+    s.beside.posting = false
+    if how == 3 { s.beside.note = "To comment, sign in to YouTube's own page: run reel --web-signin."; return }
+    if how != 1 { s.beside.note = "YouTube didn't accept the comment."; return }
+    let mine = Comment { id: "", author: "You", age: "now", text: s.beside.draft.trim().clone() }
+    let all: Vec<Comment> = []
+    if s.beside.answering is .Some(to) {
+        let under = if to.parent.is_empty() { to.id.clone() } else { to.parent.clone() }
+        s.beside.unfolded.insert(under.clone())
+        for c in s.beside.comments { all.push(c.clone()); if c.id == under { all.push(Comment { parent: under.clone(), ..mine.clone() }) } }
+    } else {
+        all.push(mine.clone())
+        for c in s.beside.comments { all.push(c.clone()) }
+    }
+    s.beside.comments = move all
+    s.beside.draft = ""
+    s.beside.answering = .None
+    s.beside.note = "Posted."
+}
+
+// Drawing
+
+fn tool_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, on: bool, says: str, move msg: Msg) {
+    let ink_of = v.style(ui.Style { color: .Some(ink(if on { 1.0 } else { 0.8 })), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let hit = v.style(ui.Style {
+        radius: 8.0, bg: .Some(ink(if on { 0.09 } else { 0.03 })), hover_bg: .Some(ink(if on { 0.12 } else { 0.05 })), pressed_bg: .Some(ink(0.14))
+        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
+    })
+    let wide = if says.is_empty() { 0.0 } else { v.measure_text(says, ui.Font.sized(13.0, ui.FACE_MEDIUM)) + 7.0 }
+    v.stack(key, ui.Box { w: .Fixed(wide + 36.0), h: .Fixed(32.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+            v.decorative()
+            v.icon_styled("symbol", symbol, ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec {}, ink_of)
+            if !says.is_empty() { v.text_box("says", says, .Hug, .Hug, ink_of) }
+        }
+    }
+}
+
+fn face_of(mut v: ui.View<Msg>, s: App, url: str, name: str, size: f32) { avatar(mut v, s, Channel { id: "", name: name.clone(), avatar: url.clone() }, size) }
+
+fn about_video(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
+    let title = text_style(mut v, 17.0, ui.FACE_SEMIBOLD, 0.95)
+    let quiet = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)
+    let link = v.style(ui.Style { color: .Some(ink(0.95)), hover_color: .Some(ink(0.75)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets.zero() })
+    v.col("video", ui.Box { gap: 14.0 }) { mut v =>
+        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+            v.text_box("title", d.title, .Fill, .Hug, title)
+            v.text_box("facts", d.facts, .Fill, .Hug, quiet)
+        }
+        v.row("channel", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            face_of(mut v, s, d.channel.avatar, d.channel.name, 36.0)
+            v.col("who", ui.Box { gap: 2.0 }) { mut v =>
+                let name = fitted(mut v, d.channel.name, 13.0, ui.FACE_SEMIBOLD, w - 170.0)
+                v.button_styled("name", name, link, .Visit(.Channel, Place { id: d.channel.id.clone(), title: d.channel.name.clone() }))
+                v.text_box("subscribers", d.subscribers, .Fill, .Hug, quiet)
+            }
+            if s.signed_in && !d.channel.id.is_empty() { subscribe_button(mut v, d.channel.subscribed) }
+        }
+        v.row("tools", ui.Box { gap: 8.0 }) { mut v =>
+            if s.signed_in {
+                tool_button(mut v, "like", "Like", if d.rating is .Like { "hand.thumbsup.fill" } else { "hand.thumbsup" }, d.rating is .Like, d.likes, .Rate(.Like))
+                tool_button(mut v, "dislike", "Dislike", if d.rating is .Dislike { "hand.thumbsdown.fill" } else { "hand.thumbsdown" }, d.rating is .Dislike, "", .Rate(.Dislike))
+                tool_button(mut v, "save", "Save to a playlist", "bookmark", s.beside.choosing, "Save", .Shelves)
+            }
+            tool_button(mut v, "copy", "Copy the link", "link", false, "Copy link", .CopyLink)
+        }
+        if s.beside.choosing { shelf_list(mut v, s) }
+        if !s.beside.note.is_empty() { v.text_box("note", s.beside.note, .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_MEDIUM, 0.8)) }
+    }
+}
+
+fn shelf_list(mut v: ui.View<Msg>, s: App) {
+    let ground = v.style(ui.Style { radius: 10.0, bg: .Some(ink(0.02)), pad: ui.Insets.all(6.0) })
+    let name = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.9)
+    let hit = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.04)), pressed_bg: .Some(ink(0.07)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    v.scroll("shelves", ui.Box { h: .Fixed((s.beside.shelves.len().to_f32() * 30.0 + 12.0).max(42.0).min(222.0)), style: ground }) { mut v =>
+        if s.beside.shelves.is_empty() { ui.kit.spinner(mut v, "spin", 18.0, ink(0.6)) }
+        for x in s.beside.shelves {
+            v.stack(x.id, ui.Box { h: .Fixed(30.0) }) { mut v =>
+                v.button_box("action", if x.holds { "Remove from ${x.title}" } else { "Save to ${x.title}" }, .Fill, .Fill, hit, .SaveTo(x.id.clone()))
+                v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    v.decorative()
+                    v.icon_styled("mark", if x.holds { "checkmark.circle.fill" } else { "circle" }, ui.Size { w: 15.0, h: 15.0 }, ui.IconSpec {}, name)
+                    let short = fitted(mut v, x.title, 13.0, ui.FACE_REGULAR, 300.0)
+                    v.text_box("title", short, .Fill, .Hug, name)
+                }
+            }
+        }
+    }
+}
+
+fn tab_button(mut v: ui.View<Msg>, key: str, label: str, here: bool, move msg: Msg) {
+    v.button_styled(key, label, v.style(ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        bg: .Some(if here { ink(0.06) } else { ui.Color.clear() }), hover_bg: .Some(ink(if here { 0.07 } else { 0.03 })), color: .Some(ink(if here { 1.0 } else { 0.65 }))
+    }), move msg)
+}
+
+fn comment_row(mut v: ui.View<Msg>, s: App, c: Comment, at: u64, w: f32) {
+    let quiet = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.55)
+    let author = text_style(mut v, 12.0, ui.FACE_SEMIBOLD, 0.8)
+    let body = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.92)
+    let deep: f32 = if c.parent.is_empty() { 0.0 } else { 38.0 }
+    v.row_ix(at, ui.Box { gap: 10.0, pad: ui.Insets { left: deep, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        face_of(mut v, s, c.avatar, c.author.replace("@", ""), 28.0)
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("who", ui.Box { gap: 6.0 }) { mut v =>
+                let name = fitted(mut v, c.author, 12.0, ui.FACE_SEMIBOLD, w - deep - 150.0)
+                v.text_box("author", name, .Hug, .Hug, author)
+                v.text_box("age", c.age, .Fill, .Hug, quiet)
+            }
+            v.text_box("text", c.text, .Fill, .Hug, body)
+            // YouTube has no id yet for one just posted.
+            if !c.id.is_empty() {
+                v.row("tools", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+                    if s.signed_in {
+                        small_button(mut v, "like", if c.liked { "Unlike" } else { "Like" }, if c.liked { "hand.thumbsup.fill" } else { "hand.thumbsup" }, c.likes, c.liked, .LikeComment(c.id.clone()))
+                        small_button(mut v, "answer", "Reply", "", "Reply", false, .Answer(c.id.clone()))
+                    }
+                    if c.replies > 0 {
+                        let open = s.beside.unfolded.contains(c.id)
+                        small_button(mut v, "replies", if open { "Hide replies" } else { "Show replies" }, if open { "chevron.up" } else { "chevron.down" }, if c.replies == 1 { "1 reply" } else { "${c.replies} replies" }, false, .Unfold(c.id.clone()))
+                    }
+                    for t in moments(c.text) { small_button(mut v, "at ${t}", "Go to ${t}", "", t, true, .GoTo(seek_target(t, 0.0) ?? 0.0)) }
+                }
+            }
+        }
+    }
+}
+
+/// A button of words that stands flush with the text above it.
+fn small_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, says: str, on: bool, move msg: Msg) {
+    let ink_of = v.style(ui.Style { color: .Some(ink(if on { 0.95 } else { 0.6 })), hover_color: .Some(ink(1.0)), inherit_hover: true, font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+    let hit = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let mark: f32 = if symbol.is_empty() { 0.0 } else if says.is_empty() { 13.0 } else { 18.0 }
+    v.stack(key, ui.Box { w: .Fixed(v.measure_text(says, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + mark + 1.0), h: .Fixed(24.0) }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+            v.decorative()
+            if !symbol.is_empty() { v.icon_styled("symbol", symbol, ui.Size { w: 12.0, h: 12.0 }, ui.IconSpec {}, ink_of) }
+            if !says.is_empty() { v.text_box("says", says, .Hug, .Hug, ink_of) }
+        }
+    }
+}
+
+fn comments(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
+    let quiet = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
+    if d.top.is_empty() { v.text_box("off", "Comments are turned off.", .Fill, .Hug, quiet); return }
+    if s.signed_in {
+        let field = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(11.0, 7.0), bg: .Some(ink(0.03)), color: .Some(ink(0.95)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        v.col("write", ui.Box { gap: 6.0 }) { mut v =>
+            if s.beside.answering is .Some(to) {
+                v.row("to", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    let line = fitted(mut v, "Replying to ${to.author}", 12.0, ui.FACE_REGULAR, w - 80.0)
+                    v.text_box("who", line, .Hug, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6))
+                    small_button(mut v, "cancel", "Cancel the reply", "", "Cancel", false, .Answer(""))
+                }
+            }
+            v.row("line", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.field("draft", if s.beside.answering.is_some() { "Write a reply" } else { "Add a comment" }, s.beside.draft, ui.FieldSpec { w: .Fill, h: .Fixed(34.0), style: field }, { move text => .Draft(move text) })
+                v.on_key(.Enter, ui.Mods { cmd: true }, .Post)
+                v.on_key(.Escape, ui.Mods {}, .LeaveField)
+                if !s.beside.draft.trim().is_empty() { word_button(mut v, "post", if s.beside.posting { "Posting" } else { "Post" }, .Post) }
+            }
+        }
+    }
+    if !d.newest.is_empty() {
+        v.row("order", ui.Box { gap: 14.0 }) { mut v =>
+            small_button(mut v, "top", "Top comments first", "", "Top", !s.beside.newest, .Newest(false))
+            small_button(mut v, "newest", "Newest comments first", "", "Newest", s.beside.newest, .Newest(true))
+        }
+    }
+    for i in 0..s.beside.comments.len() {
+        let c = s.beside.comments[i].clone()
+        if c.parent.is_empty() || s.beside.unfolded.contains(c.parent) { comment_row(mut v, s, c, i, w) }
+    }
+    if s.beside.fetching { v.row("wait", ui.Box { justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, ink(0.6)) } }
+    else if !s.beside.more.is_empty() { word_button(mut v, "more", "More comments", .MoreComments) }
+    else if s.beside.comments.is_empty() { v.text_box("none", "No comments yet.", .Fill, .Hug, quiet) }
+}
+
+/// A line that can be clicked anywhere, with a time or nothing at its start.
+fn link_line(mut v: ui.View<Msg>, at: u64, time: str, text: str, here: bool, w: f32, move msg: Msg) {
+    let hit = v.style(ui.Style { radius: 7.0, bg: .Some(if here { ink(0.045) } else { ui.Color.clear() }), hover_bg: .Some(ink(0.05)), pressed_bg: .Some(ink(0.08)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+    v.stack_ix(at, ui.Box { h: .Fixed(32.0) }) { mut v =>
+        v.button_box("action", text, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            v.text_box("time", time, .Fixed(52.0), .Hug, digits)
+            let short = fitted(mut v, text, 13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, w - 80.0)
+            v.text_box("text", short, .Fill, .Hug, text_style(mut v, 13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, 0.92))
+        }
+    }
+}
+
+/// The chapter playing now.
+fn chapter_at(chapters: Vec<Chapter>, t: f64) -> u64 {
+    let at: u64 = 0
+    for i in 0..chapters.len() { if chapters[i].at <= t + 0.5 { at = i } }
+    at
+}
+
+fn chapter_list(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
+    let now = chapter_at(d.chapters, s.play.time)
+    v.col("chapters", ui.Box { gap: 1.0 }) { mut v =>
+        for i in 0..d.chapters.len() { link_line(mut v, i, clock(d.chapters[i].at), d.chapters[i].title, i == now, w, .GoTo(d.chapters[i].at)) }
+    }
+}
+
+/// The description as it was written, with its links and times to click.
+fn description(mut v: ui.View<Msg>, d: Details, w: f32) {
+    let body = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.85)
+    let link = v.style(ui.Style { radius: 5.0, color: .Some(ink(0.95)), hover_color: .Some(ink(0.75)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.zero() })
+    v.col("about", ui.Box { gap: 5.0 }) { mut v =>
+        if d.about.trim().is_empty() { v.text_box("none", "No description.", .Fill, .Hug, body) }
+        let lines = d.about.lines()
+        for i in 0..lines.len() {
+            let line = lines[i].trim().clone()
+            v.col_ix(i, ui.Box { gap: 3.0, min_h: 8.0 }) { mut v =>
+                let times = moments(line)
+                if link_in(line) is .Some(url) {
+                    let words = line.replace(url, "").trim().clone()
+                    let short = url.replace("https://", "").replace("http://", "").replace("www.", "")
+                    let before = v.measure_text(words, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 6.0
+                    if before + v.measure_text(short, ui.Font.sized(13.0, ui.FACE_MEDIUM)) < w {
+                        v.row("line", ui.Box { gap: 6.0 }) { mut v =>
+                            if !words.is_empty() { v.text_box("words", words, .Hug, .Hug, body) }
+                            v.button_styled("link", short, link, .Follow(url))
+                        }
+                    } else {
+                        if !words.is_empty() { v.text_box("words", words, .Fill, .Hug, body) }
+                        let cut = fitted(mut v, short, 13.0, ui.FACE_MEDIUM, w)
+                        v.button_styled("link", cut, link, .Follow(url))
+                    }
+                } else if !times.is_empty() && line.starts_with(times[0]) {
+                    v.button_styled("time", fitted(mut v, line, 13.0, ui.FACE_MEDIUM, w), link, .GoTo(seek_target(times[0], 0.0) ?? 0.0))
+                } else if !line.is_empty() { v.text_box("words", line, .Fill, .Hug, body) }
+            }
+        }
+    }
+}
+
+fn related(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
+    let title = text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.92)
+    let quiet = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)
+    let hit = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.03)), pressed_bg: .Some(ink(0.05)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let frame = v.style(ui.Style { radius: 7.0, bg: .Some(ink(0.025)), clip_children: true })
+    let round = v.style(ui.Style { radius: 7.0 })
+    for x in d.related {
+        v.stack(x.id, ui.Box { h: .Fixed(76.0) }) { mut v =>
+            v.button_box("action", x.title, .Fill, .Fill, hit, .Open(x.clone()))
+            v.row("face", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                v.decorative()
+                v.stack("thumb", ui.Box { w: .Fixed(135.0), h: .Fixed(76.0), style: frame }) { mut v =>
+                    if s.thumbs.get_cloned(x.picture_id()) is .Some(image) { v.image_styled("image", ui.Size { w: 135.0, h: 76.0 }, image, round) }
+                }
+                v.col("words", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
+                    let room = w - 155.0
+                    let name = fitted(mut v, x.title, 13.0, ui.FACE_MEDIUM, room)
+                    let who = fitted(mut v, x.channel, 12.0, ui.FACE_REGULAR, room)
+                    let what = fitted(mut v, joined(x.length, x.detail), 12.0, ui.FACE_REGULAR, room)
+                    v.text_box("title", name, .Fill, .Hug, title)
+                    v.text_box("who", who, .Fill, .Hug, quiet)
+                    v.text_box("what", what, .Fill, .Hug, quiet)
+                }
+            }
+        }
+    }
+}
+
+/// Another video starts at the top again.
+fn panel_key(id: str) -> str { "inside ${id}" }
+
+/// The field a comment is written in.
+fn draft_field(id: str) -> ui.Id { ui.key("root").child("beside").child("panel").child(panel_key(id)).child("write").child("line").child("draft") }
+
+fn panel(mut v: ui.View<Msg>, s: App) {
+    let t = s.beside.slide.sample(s.now).x
+    if t <= 0.0 { return }
+    let r = panel_rect(s)
+    let place = if s.size.w >= WIDE { Rect { x: s.size.w - r.w * t, ..r } } else { Rect { y: r.y + r.h * (1.0 - t), h: r.h * t, ..r } }
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), clip_children: true })
+    let w = r.w - 2.0 * PANEL_PAD
+    v.stack("beside", at(place)) { mut v =>
+        v.stack("panel", ui.Box { w: .Fixed(r.w), h: .Fixed(place.h), style: ground }) { mut v =>
+            let id = if s.video is .Some(video) { video.id.clone() } else { "" }
+            v.scroll(panel_key(id), ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.all(PANEL_PAD) }) { mut v =>
+                if s.beside.details is .Some(d) {
+                    about_video(mut v, s, d, w)
+                    v.row("tabs", ui.Box { gap: 2.0 }) { mut v =>
+                        tab_button(mut v, "comments", if d.comment_count.is_empty() { "Comments" } else { "Comments ${d.comment_count}" }, s.beside.tab is .Comments, .Tab(.Comments))
+                        if !d.chapters.is_empty() { tab_button(mut v, "chapters", "Chapters", s.beside.tab is .Chapters, .Tab(.Chapters)) }
+                        tab_button(mut v, "about", "About", s.beside.tab is .About, .Tab(.About))
+                        tab_button(mut v, "related", "Related", s.beside.tab is .Related, .Tab(.Related))
+                    }
+                    match s.beside.tab {
+                        .Comments => comments(mut v, s, d, w)
+                        .Chapters => chapter_list(mut v, s, d, w)
+                        .About => description(mut v, d, w)
+                        .Related => related(mut v, s, d, w)
+                    }
+                } else if !s.beside.note.is_empty() { v.text_box("note", s.beside.note, .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)) }
+                else { v.row("wait", ui.Box { justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 20.0, ink(0.6)) } }
+            }
+        }
+    }
+}
+
+test "the picture keeps its shape and stays clear of the panel" {
+    for size in [Rect { w: 1120.0, h: 700.0 }, Rect { w: 620.0, h: 700.0 }] {
+        let s = App { tick_fd: 0, size }
+        let whole = picture_rect(s)
+        s.beside.slide = ui.motion.Track.rest(1.0)
+        let r = picture_rect(s)
+        let p = panel_rect(s)
+        assert (r.w / r.h - s.play.aspect).abs() < 0.01 && r.w <= whole.w
+        assert r.x + r.w <= p.x + 0.5 || r.y + r.h <= p.y + 0.5
+    }
+}
+
+/// Sends inputs to the window with a video open and its panel beside it.
+fn beside_after(inputs: Vec<ui.Input>) -> App needs { Av } {
+    let s = open_app()
+    s.signed_in = true
+    s.beside = Beside { open: true, slide: ui.motion.Track.rest(1.0), comments: [Comment { id: "c", author: "@a", text: "one", likes: "2" }], details: .Some(Details { id: "dQw4w9WgXcQ", title: "Song", facts: "3 views", likes: "18K", top: "T", channel: Channel { id: "UCr", name: "Rick" } }) }
+    let w = ui.Scene.open<Msg>(1024, s.size.w, s.size.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    for ev in inputs {
+        w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        s.see_writing(w.focused())
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    }
+    s
+}
+
+test "writing a comment is only writing, and nothing is posted by Return" {
+    provide { Av } {
+        let s = beside_after([.Down { x: 850.0, y: 240.0 }, .Up { x: 850.0, y: 240.0 }, .Commit { text: "if" }, .Key { key: .Space }, .Key { key: .Char { ch: 'i' } }, .Key { key: .Char { ch: 'f' } }, .Key { key: .Left }, .Key { key: .Enter }])
+        assert s.beside.draft.starts_with("if") && s.beside.open && !s.stage.full && s.play.playing && s.play.time == 50.0 && !s.beside.posting
+        let sent = beside_after([.Down { x: 850.0, y: 240.0 }, .Up { x: 850.0, y: 240.0 }, .Commit { text: "nice" }, .Key { key: .Enter, mods: ui.Mods { cmd: true } }])
+        assert sent.beside.posting && sent.beside.draft == "nice"
+    }
+}
+
+test "comments of an order no longer shown are left out" {
+    let s = open_app()
+    s.ask_comments("top", "")
+    s.ask_comments("newest", "")
+    s.hear_comments("dQw4w9WgXcQ", "top", "", "", [Comment { id: "a" }])
+    assert s.beside.comments.is_empty()
+    s.hear_comments("dQw4w9WgXcQ", "newest", "", "", [Comment { id: "b" }])
+    assert s.beside.comments.len() == 1
+}
+
+test "escape closes the panel before the video" {
+    provide { Av } {
+        let once = beside_after([.Key { key: .Escape }])
+        assert !once.beside.open && once.video.is_some()
+        assert beside_after([.Key { key: .Escape }, .Key { key: .Escape }]).video.is_none()
+    }
+}
+
+test "words stay in the field when YouTube says no, and a reply goes under its comment" {
+    let s = open_app()
+    s.beside.comments = [Comment { id: "a" }, Comment { id: "b" }]
+    s.beside.draft = "nice"
+    s.beside.posting = true
+    s.hear_posted(2)
+    assert s.beside.draft == "nice" && s.beside.comments.len() == 2 && !s.beside.posting
+    s.beside.posting = true
+    s.beside.answering = .Some(Comment { id: "a" })
+    s.hear_posted(1)
+    assert s.beside.draft.is_empty() && s.beside.comments[1].text == "nice" && s.beside.comments[1].parent == "a"
+}

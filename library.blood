@@ -243,6 +243,11 @@ fn App.want_pictures(mut s: App) {
     let need: Vec<str> = []
     for c in s.channels { if !c.avatar.is_empty() { need.push(c.avatar.clone()) } }
     for x in s.sections { for i in 0..s.shown(x) { need.push(x.videos[i].picture_id()) } }
+    if s.beside.open && s.beside.details is .Some(d) {
+        if !d.channel.avatar.is_empty() { need.push(d.channel.avatar.clone()) }
+        if s.beside.tab is .Comments { for c in s.beside.comments { if !c.avatar.is_empty() { need.push(c.avatar.clone()) } } }
+        if s.beside.tab is .Related { for v in d.related { need.push(v.picture_id()) } }
+    }
     for id in need { if s.asked.insert(id.clone()) { s.wanted.push(id.clone()) } }
 }
 
@@ -314,6 +319,7 @@ fn App.hear_subscribed(mut s: App, place: Place, on: bool) {
         for c in s.channels { all.push(c.clone()) }
         s.channels = move all
     }
+    if s.beside.details is .Some(d) && d.channel.id == place.id { s.beside.details = .Some(Details { channel: Channel { subscribed: on, ..d.channel.clone() }, ..d.clone() }) }
     s.keep_library = true
     s.arrange()
 }

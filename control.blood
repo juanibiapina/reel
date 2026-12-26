@@ -15,6 +15,9 @@ reel controls the reel app, and opens it when it isn't running.
   reel play | pause | toggle
   reel seek +30 | -30 | 1:23
   reel full [on|off]        full screen
+  reel panel [on|off]       the details and comments beside the video
+  reel like [on|off]        the video
+  reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
   reel seen NAME|all        take a channel, or all of them, off New until its next video
   reel back                 leave full screen, then the video, then the page
@@ -148,6 +151,20 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "seek" => if !watching { idle } else { match seek_target(rest, s.play.time) { .Some(t) => .Do(.GoTo(t)), .None => .No("Seek to a time such as 1:23, or by +30 or -30.") } }
         "full" => if !watching { idle } else if (rest == "on" && s.stage.full) || (rest == "off" && !s.stage.full) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.ToggleFull) } else { .No("Full screen is on or off.") }
+        "panel" => if !watching { idle } else if (rest == "on" && s.beside.open) || (rest == "off" && !s.beside.open) { .Say("") }
+            else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Panel) } else { .No("The panel is on or off.") }
+        "like" => {
+            let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
+            let liked = d.rating is .Like
+            if !s.signed_in { .No("Sign in first, with reel signin.") }
+            else if (rest == "off") != liked { .Say("") }
+            else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Rate(.Like)) } else { .No("Like is on or off.") }
+        }
+        "comments" => {
+            let out = ""
+            for c in s.beside.comments { out.push("${c.id}\t${c.likes}\t${c.author}\t${c.text.replace("\n", " ")}\n") }
+            .Say(out)
+        }
         "volume" => {
             let n = std.num.parse_u64(rest) catch { _ => 101 }
             if n > 100 { .No("Volume goes from 0 to 100.") } else { .Do(.Volume(n)) }

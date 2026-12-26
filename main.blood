@@ -10,7 +10,12 @@ enum Msg {
     /// A channel's id, or `""` for every channel.
     Dismiss(str), UndoDismiss, Find, Refresh, Unattended
     TogglePlay, ToggleFull, Tap, TapAlone(u64), Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
-    /// Escape: out of full screen first, then out of the video, then to the page before.
+    // The panel beside the video
+    Panel, Tab(Tab), Rate(Rating), CopyLink, Follow(str), Shelves, SaveTo(str)
+    Newest(bool), MoreComments, LikeComment(str), Unfold(str), Draft(str), Post, LeaveField
+    /// The comment to reply to, or `""` for none.
+    Answer(str)
+    /// Escape: out of full screen first, then the panel, then the video, then to the page before.
     Back
 }
 
@@ -65,6 +70,7 @@ struct App {
     // Watching
     video: Option<Video> = .None
     stage: Stage = Stage {}
+    beside: Beside = Beside {}
     tapped_ns: u64 = 0
     tap_waits: bool = false
     play: Playback = Playback {}
@@ -93,7 +99,7 @@ fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
             let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, t)) })
             v.stack("root", ui.Box { h: .Fill, style: shade }) { mut v =>
                 v.on_click(.Tap)
-                picture(mut v, s, s.stage.picture(home(s), s.play.aspect, t))
+                picture(mut v, s, s.stage.picture(picture_rect(s), s.play.aspect, t))
             }
         }
     }
@@ -160,6 +166,7 @@ fn App.close_video(mut s: App) needs { Av } {
     s.video = .None
     s.trouble = ""
     s.play = Playback {}
+    s.beside = Beside {}
 }
 
 fn App.go_to(mut s: App, t: f64) needs { Av } {
@@ -199,7 +206,39 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Find => cmds.focus(ui.key("root").child("browse").child("side").child("find").child("search"))
         .Refresh => { s.refresh_library(); let feed = s.feed; let place = s.place.clone(); s.load(feed, place) }
         .Unattended => { if std.perf.now_ns() - s.library_ns > UNATTENDED_NS { s.refresh_library() } }
-        .Subscribe(on) => s.jobs.push(.Subscribe { place: s.place.clone(), on, locale: s.locale() })
+        .Subscribe(on) => {
+            let place = if s.beside.details is .Some(d) { Place { id: d.channel.id.clone(), title: d.channel.name.clone() } } else { s.place.clone() }
+            s.jobs.push(.Subscribe { place, on, locale: s.locale() })
+        }
+        .Panel => { let on = !s.beside.open; s.show_panel(on) }
+        .Tab(tab) => { s.beside.tab = tab; s.need_tab() }
+        .Rate(to) => s.rate(to)
+        .CopyLink => if s.video is .Some(video) { Av.copy("https://youtu.be/${video.id}"); s.beside.note = "Link copied." }
+        .Follow(url) => match video_id(url) { .Some(id) if url.contains("youtu") => cmds.send(.Open(Video { id })), _ => Av.browser(url) }
+        .Shelves => {
+            s.beside.choosing = !s.beside.choosing
+            // Asked once: for a few seconds after a change YouTube still tells how it was before.
+            if s.beside.choosing && s.beside.shelves.is_empty() && s.video is .Some(video) { s.jobs.push(.Shelves { video: video.id.clone(), locale: s.locale() }) }
+        }
+        .SaveTo(shelf) => s.save_to(shelf)
+        .Newest(on) => {
+            s.beside.newest = on
+            s.beside.comments.clear()
+            s.beside.more = ""
+            s.beside.fetching = false
+            s.need_tab()
+        }
+        .MoreComments => { let at = s.beside.more.clone(); if !s.beside.fetching { s.ask_comments(at, "") } }
+        .LikeComment(id) => s.like_comment(id)
+        .Unfold(id) => s.unfold(id)
+        .Draft(text) => s.beside.draft = text
+        .Post => s.send_comment()
+        .LeaveField => cmds.focus(ui.Id.none())
+        .Answer(id) => {
+            s.beside.answering = .None
+            for c in s.beside.comments { if c.id == id && !id.is_empty() { s.beside.answering = .Some(c.clone()) } }
+            if s.beside.answering.is_some() && s.video is .Some(video) { cmds.focus(draft_field(video.id)) }
+        }
         .Query(text) => s.query = text
         .Search(text) => { if s.video.is_some() { s.close_video() }; s.query = text; s.visit(.Search) }
         .SignIn => {
@@ -210,7 +249,12 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         }
         .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.forget_library(); s.load(.Home) }
         .Open(video) => {
+            // From one video to the next the panel stays as it was.
+            let open = s.video.is_some() && s.beside.open
+            let tab = s.beside.tab
             if s.video.is_some() { s.close_video() }
+            s.beside = Beside { open, tab, slide: ui.motion.Track.rest(if open { 1.0 } else { 0.0 }) }
+            s.jobs.push(.Details { video: video.id.clone(), locale: s.locale() })
             s.marked_at = s.marks.start_of(video)
             Av.open(video.id, s.marked_at)
             s.play = Playback { playing: true, asked_ns: std.perf.now_ns() }
@@ -243,6 +287,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
         .Back => {
             if s.stage.full { s.flip() }
+            else if s.beside.open { s.show_panel(false) }
             else if s.video.is_some() { s.close_video() }
             else {
                 let step = s.trail.pop() catch { _ => return }
@@ -256,6 +301,11 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Reload => {} // the window loop reads the file
         .Seek(by) => s.go_to(s.play.time + by)
     }
+}
+
+fn App.has_channel_face(s: App, url: str) -> bool {
+    for c in s.channels { if c.avatar == url { return true } }
+    false
 }
 
 fn App.forget_library(mut s: App) {
@@ -280,11 +330,18 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         .Thumb { id, pixels } => {
             let image = ui.ImageId.none()
             let _ = r.with_window(Win.Main) { mut w =>
-                // The renderer holds 256 images: up to 70 channels, and of the videos the oldest makes room.
+                // The renderer holds 256 images. The oldest video makes room for the next, and so does the
+                // oldest face that isn't one of the channels in the side.
                 if id.starts_with("https://") {
-                    if s.faces.len() < 70 { image = w.upload_image(pixels, FACE.to_u64(), FACE.to_u64()) }
+                    if s.faces.len() >= 120 {
+                        let oldest = ""
+                        for url in s.faces.keys_view() { if oldest.is_empty() && !s.has_channel_face(url) { oldest = url.clone() } }
+                        if s.faces.shift_remove(oldest) is .Some(old) { w.release_image(old) }
+                        s.asked.remove(oldest)
+                    }
+                    if s.faces.len() < 120 { image = w.upload_image(pixels, FACE.to_u64(), FACE.to_u64()) }
                 } else {
-                    if s.thumbs.len() >= 180 {
+                    if s.thumbs.len() >= 130 {
                         let oldest = s.thumbs.keys_view()[0].clone()
                         if s.thumbs.shift_remove(oldest) is .Some(old) { w.release_image(old) }
                         s.asked.remove(oldest)
@@ -298,6 +355,16 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         .Library { library } => if s.reading { s.hear_library(move library) }
         .Uploads { id, name, avatar, videos } => s.hear_uploads(id, name, avatar, videos)
         .Subscribed { place, on } => s.hear_subscribed(place, on)
+        .Details { details } => s.hear_details(move details)
+        .Comments { video, at, parent, more, found } => s.hear_comments(video, at, parent, more, found)
+        .Shelves { video, shelves } => if s.on_screen(video) { s.beside.shelves = shelves }
+        .NotDone { video, trouble, then, comment } => {
+            if !s.on_screen(video) { return }
+            s.beside.note = trouble.text()
+            s.beside.fetching = false
+            for i in 0..s.beside.comments.len() { if !comment.is_empty() && s.beside.comments[i].id == comment { s.beside.comments[i].liked = !s.beside.comments[i].liked } }
+            if move then is .Some(job) { s.jobs.push(move job) }
+        }
         .NoLibrary { trouble } => {
             s.reading = false
             s.library_ns = 0
@@ -357,8 +424,10 @@ fn App.follow(mut s: App) needs { Av } {
     }
     if (s.play.seen && (s.play.time - s.marked_at).abs() >= 20.0) || (s.play.over && !before.over) || (before.playing && !s.play.playing) { s.mark() }
 
+    if s.beside.posting { s.hear_posted(Av.posted()) }
+
     let covering = s.stage.covering(s.now)
-    let at = if covering { s.stage.picture(home(s), s.play.aspect, s.stage.grow.sample(s.now).x) } else { home(s) }
+    let at = if covering { s.stage.picture(picture_rect(s), s.play.aspect, s.stage.grow.sample(s.now).x) } else { picture_rect(s) }
     Av.surface(if covering { 1 } else { 0 }, at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64())
 }
 
@@ -382,6 +451,18 @@ fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) 
     } catch { std.sys.IoError { .. } => {} }
     std.sys.Net.close_quiet(move caller)
     r.invalidate_all()
+}
+
+/// Which control has the keyboard. The runner only says so of a slot taken out of it.
+fn keyboard_at(mut r: ui.app.Runner<Win, Msg>) -> ui.Id {
+    let .Some(i) = r.find_slot(Win.Main) else { return ui.Id.none() }
+    let slot = r.take_slot(i)
+    if move slot is .Some(lw) {
+        let id = lw.session.scene.focused()
+        r.restore_slot(i, move lw)
+        return id
+    }
+    ui.Id.none()
 }
 
 fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
@@ -409,14 +490,14 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std
         }
         if s.keep_library { s.keep_library = false; let _ = Net.keep(library_path(s.home), std.bytes.of_str(std.json.encode(Library { channels: s.channels.clone(), history: s.history.clone() }))) }
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item) }
-        if s.video.is_some() { s.follow(); r.invalidate(.Main) }
+        if s.video.is_some() { s.follow(); s.see_writing(keyboard_at(mut r)); r.invalidate(.Main) }
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
         if s.stage.covering(s.now) { r.invalidate_all() }
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
         for job in std.mem.take(mut s.quiet) { let _ = quiet.send(job.clone()) }
         for id in std.mem.take(mut s.wanted) { let _ = thumbs.send(id.clone()) }
         // The page draws the video by itself. The display's clock is only for reel's own motion.
-        Av.tick_run(if s.stage.grow.is_active(s.now) { 1 } else { 0 })
+        Av.tick_run(if s.stage.grow.is_active(s.now) || s.beside.slide.is_active(s.now) { 1 } else { 0 })
     }
     let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks)))
     for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }

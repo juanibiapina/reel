@@ -10,6 +10,12 @@ enum Job {
     Library { locale: Locale }
     Uploads { id: str, faceless: bool, locale: Locale }
     Subscribe { place: Place, on: bool, locale: Locale }
+    Details { video: str, locale: Locale }
+    Comments { video: str, at: str, parent: str, locale: Locale }
+    Rate { video: str, to: Rating, locale: Locale }
+    LikeComment { video: str, comment: str, on: bool, locale: Locale }
+    Shelves { video: str, locale: Locale }
+    Shelve { video: str, shelf: str, on: bool, locale: Locale }
     SignIn
     SignOut
 }
@@ -21,6 +27,12 @@ enum News {
     Library { library: Library }
     Uploads { id: str, name: str, avatar: str, videos: Vec<Video> }
     Subscribed { place: Place, on: bool }
+    Details { details: Details }
+    Comments { video: str, at: str, parent: str, more: str, found: Vec<Comment> }
+    Shelves { video: str, shelves: Vec<Shelf> }
+    /// Something about the open video didn't work. The panel had already shown it as done, so `then` finds
+    /// out how it is, or `comment` is the one whose like is taken back.
+    NotDone { video: str, trouble: Trouble, then: Option<Job>, comment: str }
     /// The channels couldn't be read. The page in view is not to blame.
     NoLibrary { trouble: Trouble }
     Code { shown: str, url: str }
@@ -61,6 +73,21 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
             set_subscribed(place.id, on, token_of(session)?, locale)?
             tell(news, .Subscribed { place, on })
         }
+        .Details { video, locale } => {
+            let details = try { fetch_details(video, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
+            tell(news, .Details { details: move details })
+        }
+        .Comments { video, at, parent, locale } => {
+            let (found, more) = try { fetch_comments(at, parent, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
+            tell(news, .Comments { video, at, parent, more, found })
+        }
+        .Rate { video, to, locale } => try { rate(video, to, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Details { video: video.clone(), locale: locale.clone() }), comment: "" }) }
+        .LikeComment { video, comment, on, locale } => try { like_comment(video, comment, on, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .None, comment: comment.clone() }) }
+        .Shelves { video, locale } => {
+            let shelves = try { fetch_shelves(video, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
+            tell(news, .Shelves { video, shelves })
+        }
+        .Shelve { video, shelf, on, locale } => try { put_on_shelf(video, shelf, on, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Shelves { video: video.clone(), locale: locale.clone() }), comment: "" }) }
         .Load { turn, feed, place, query, locale } => {
             load_feed(feed, query, token_of(session)?, locale, place) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
         }
