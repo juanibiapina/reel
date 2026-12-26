@@ -1,120 +1,407 @@
-/// Choosing: a row of places to look, and a grid of videos.
+/// Choosing: places to look down the side, and the chosen one's videos beside them.
 namespace reel
 
-const HEAD: f32 = 52.0
 const EDGE: f32 = 24.0
 const GAP: f32 = 20.0
-const CARD_MIN: f32 = 260.0
-const CAPTION: f32 = 62.0
+const CARD_MIN: f32 = 240.0
+const CAPTION: f32 = 64.0
+const SIDE: f32 = 216.0
+/// Below this the side keeps only its symbols and pictures.
+const ROOMY: f32 = 700.0
+const RAIL: f32 = 56.0
 
-fn tab(mut v: ui.View<Msg>, key: str, label: str, here: bool, move msg: Msg) {
-    let st = v.style(ui.Style {
-        radius: 7.0
-        pad: ui.Insets.xy(10.0, 5.0)
-        bg: .Some(if here { ink(0.05) } else { ui.Color.clear() })
-        hover_bg: .Some(ink(if here { 0.07 } else { 0.025 }))
-        color: .Some(ink(if here { 1.0 } else { 0.62 }))
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
-    })
-    v.button_styled(key, label, st, move msg)
-}
-
-fn head(mut v: ui.View<Msg>, s: App) {
-    v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 4.0, pad: ui.Insets { left: EDGE - 10.0, top: 0.0, right: EDGE, bottom: 0.0, specified: true } }) { mut v =>
-        tab(mut v, "home", "Home", s.feed is .Home, .Show(.Home))
-        tab(mut v, "subs", "Subscriptions", s.feed is .Subscriptions, .Show(.Subscriptions))
-        tab(mut v, "history", "History", s.feed is .History, .Show(.History))
-        v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
-        let field = v.style(ui.Style {
-            radius: 8.0
-            pad: ui.Insets.xy(12.0, 6.0)
-            bg: .Some(ink(0.025))
-            color: .Some(ink(0.95))
-            font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-        })
-        v.field("search", "Search", s.query, ui.FieldSpec { w: .Fixed((s.size.w * 0.3).max(140.0).min(320.0)), h: .Fixed(30.0), style: field }, { move text => .Query(move text) })
-        v.on_key(.Enter, ui.Mods {}, .Show(.Search))
-        if !s.signed_in { tab(mut v, "signin", "Sign in", true, .SignIn) }
-    }
-}
+fn side(width: f32) -> f32 { if width < ROOMY { RAIL } else { SIDE } }
 
 fn columns(width: f32) -> u64 { std.num.max(((width - 2.0 * EDGE + GAP) / (CARD_MIN + GAP)).to_u64(), 1) }
 
-fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32) {
-    let thumb_h = w * 9.0 / 16.0
-    let frame = v.style(ui.Style { radius: 10.0, bg: .Some(ink(0.06)), clip_children: true })
-    let round = v.style(ui.Style { radius: 10.0 })
-    let title = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
-    let meta = v.style(ui.Style { color: .Some(ink(0.55)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let hit = v.style(ui.Style {
-        radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.02)), pressed_bg: .Some(ink(0.04))
-        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
-    })
-    v.stack(video.id, ui.Box { w: .Fixed(w), h: .Fixed(thumb_h + CAPTION) }) { mut v =>
-        v.button_box("action", video.title, .Fill, .Fill, hit, .Open(video.clone()))
-        v.col("face", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
-            v.decorative()
-            v.stack("thumb", ui.Box { w: .Fixed(w), h: .Fixed(thumb_h), style: frame }) { mut v =>
-                if s.thumbs.get_cloned(video.id) is .Some(image) {
-                    v.image_styled("image", ui.Size { w, h: thumb_h }, image, round)
-                    v.shared(video.id)
-                }
-                if !video.length.is_empty() {
-                    let badge = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 3.0), bg: .Some(ui.Color.from_rgb(0x000000, 0.8)) })
-                    let digits = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
-                    v.col("corner", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
-                        v.row("badge", ui.Box { w: .Hug, style: badge }) { mut v => v.text_box("length", video.length, .Hug, .Hug, digits) }
-                    }
-                }
+/// A button that is only its words.
+fn word_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.button_styled(key, label, v.style(ui.Style {
+        radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.045)), pressed_bg: .Some(ink(0.07))
+        color: .Some(ink(0.75)), hover_color: .Some(ink(1.0)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    }), move msg)
+}
+
+fn text_style(mut v: ui.View<Msg>, size: f32, face: u8, alpha: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink(alpha)), font: ui.Font.sized(size, face) })
+}
+
+/// `text`, cut with dots to what fits on one line of `w` points.
+fn fitted(mut v: ui.View<Msg>, text: str, size: f32, face: u8, w: f32) -> str {
+    let font = ui.Font.sized(size, face)
+    let wide = v.measure_text(text, font)
+    if wide <= w - 1.0 || wide <= 0.0 { return text.clone() }
+    let n = (text.str_width().to_f32() * w.max(0.0) / wide).to_u64() + 1
+    while n > 1 {
+        let short = ui.tokens.fit(text, n, .Right)
+        if v.measure_text(short, font) <= w - 1.0 { return short }
+        n -= 1
+    }
+    ""
+}
+
+/// A channel's picture, or its first letter until there is one.
+fn avatar(mut v: ui.View<Msg>, s: App, c: Channel, size: f32) {
+    let round = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0.05)), clip_children: true })
+    let letter = text_style(mut v, size * 0.46, ui.FACE_SEMIBOLD, 0.8)
+    v.stack("avatar", ui.Box { w: .Fixed(size), h: .Fixed(size), style: round }) { mut v =>
+        if s.faces.get_cloned(c.avatar) is .Some(image) { v.image_styled("image", ui.Size { w: size, h: size }, image, round) }
+        else {
+            v.row("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text_box("letter", first_letter(c.name), .Hug, .Hug, letter)
             }
-            v.rect("space", ui.Box { h: .Fixed(5.0) })
-            v.row("t", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.text_box("title", ui.tokens.fit(video.title, fitting(w), .Right), .Fill, .Hug, title) }
-            v.row("m", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.text_box("meta", ui.tokens.fit(joined(video.channel, video.detail), fitting(w), .Right), .Fill, .Hug, meta) }
         }
     }
 }
 
-/// About how many characters fit across a card.
-fn fitting(w: f32) -> u64 { ((w - 8.0) / 6.9).to_u64() }
+fn first_letter(s: str) -> str {
+    if s.is_empty() { return "" }
+    let end: u64 = 1
+    while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+    s[0..end].clone()
+}
 
-fn grid(mut v: ui.View<Msg>, s: App) {
-    let n = columns(s.size.w)
-    let w = (s.size.w - 2.0 * EDGE - GAP * (n - 1).to_f32()) / n.to_f32()
-    v.scroll("grid", ui.Box { h: .Fill, gap: GAP, pad: ui.Insets { left: EDGE, top: 6.0, right: EDGE, bottom: EDGE, specified: true } }) { mut v =>
-        let rows = (s.videos.len() + n - 1) / n
-        for r in 0..rows {
-            v.row_ix(r, ui.Box { gap: GAP }) { mut v =>
-                for i in r * n..std.num.min((r + 1) * n, s.videos.len()) { card(mut v, s, s.videos[i], w) }
+/// One line of the side: `face` draws the 20 points at its start.
+fn side_row(mut v: ui.View<Msg>, s: App, key: str, label: str, count: u64, here: bool, strong: bool, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+    let hit = v.style(ui.Style {
+        radius: 7.0, bg: .Some(if here { ink(0.045) } else { ui.Color.clear() }), hover_bg: .Some(ink(if here { 0.055 } else { 0.02 })), pressed_bg: .Some(ink(0.07))
+        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
+    })
+    let name = text_style(mut v, 13.0, if here || strong { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if here || strong { 0.95 } else { 0.62 })
+    let number = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+    let roomy = side(s.size.w) == SIDE
+    v.stack(key, ui.Box { h: .Fixed(30.0) }) { mut v =>
+        v.button_box("action", if count > 0 { "${label}, ${count} new" } else { label }, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(if roomy { 8.0 } else { 10.0 }, 0.0) }) { mut v =>
+            v.decorative()
+            v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v => face(mut v) }
+            if roomy {
+                let digits: f32 = if count == 0 { 0.0 } else if count < 10 { 18.0 } else { 26.0 }
+                let short = fitted(mut v, label, 13.0, if here || strong { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, SIDE - 62.0 - digits)
+                v.text_box("name", short, .Fill, .Hug, name)
+                if count > 0 { v.text_box("count", "${count}", .Hug, .Hug, number) }
             }
+        }
+        if !roomy && count > 0 {
+            let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ink(0.95)) })
+            v.col("new", ui.Box { h: .Fill, align: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+                v.decorative()
+                v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot })
+            }
+        }
+    }
+}
+
+fn place_row(mut v: ui.View<Msg>, s: App, label: str, symbol: str, feed: Feed, count: u64) {
+    let here = s.feed == feed || (feed is .Playlists && s.feed is .Playlist)
+    let mark = v.style(ui.Style { color: .Some(ink(if here || count > 0 { 0.95 } else { 0.62 })) })
+    side_row(mut v, s, feed.name(), label, count, here, count > 0, .Show(feed)) { mut v => v.icon_styled("symbol", symbol, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec {}, mark) }
+}
+
+fn side_heading(mut v: ui.View<Msg>, s: App, key: str, label: str) {
+    let quiet = text_style(mut v, 11.0, ui.FACE_SEMIBOLD, 0.5)
+    if side(s.size.w) == SIDE {
+        v.row(key, ui.Box { pad: ui.Insets { left: 8.0, top: 16.0, right: 0.0, bottom: 5.0, specified: true } }) { mut v => v.text_box("label", label, .Fill, .Hug, quiet) }
+    } else { v.rect(key, ui.Box { h: .Fixed(18.0) }) }
+}
+
+fn side_bar(mut v: ui.View<Msg>, s: App) {
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x17171a, 1.0)) })
+    let field = v.style(ui.Style { radius: 7.0, pad: ui.Insets.xy(9.0, 5.0), bg: .Some(ink(0.025)), color: .Some(ink(0.95)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let width = side(s.size.w)
+    let fresh: u64 = 0
+    for c in s.channels { fresh += s.fresh(c) }
+    v.col("side", ui.Box { w: .Fixed(width), h: .Fill, style: ground }) { mut v =>
+        if width == SIDE {
+            v.row("find", ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, right: 10.0, bottom: 8.0, specified: true } }) { mut v =>
+                v.field("search", "Search YouTube", s.query, ui.FieldSpec { w: .Fill, h: .Fixed(28.0), style: field }, { move text => .Query(move text) })
+                v.on_key(.Enter, ui.Mods {}, .Show(.Search))
+            }
+        } else { v.rect("find", ui.Box { h: .Fixed(10.0) }) }
+        v.scroll("places", ui.Box { h: .Fill, gap: 1.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 16.0, specified: true } }) { mut v =>
+            place_row(mut v, s, "New", "bell", .New, fresh)
+            place_row(mut v, s, "For You", "sparkles", .Home, 0)
+            side_heading(mut v, s, "library", "Library")
+            place_row(mut v, s, "Continue Watching", "play.circle", .Continue, 0)
+            place_row(mut v, s, "History", "clock.arrow.circlepath", .History, 0)
+            place_row(mut v, s, "Watch Later", "clock", .Later, 0)
+            place_row(mut v, s, "Liked", "hand.thumbsup", .Liked, 0)
+            place_row(mut v, s, "Playlists", "list.bullet", .Playlists, 0)
+            if !s.channels.is_empty() { side_heading(mut v, s, "channels", "Channels") }
+            for c in s.channels {
+                let n = s.fresh(c)
+                side_row(mut v, s, c.id, c.name, n, s.feed is .Channel && s.place.id == c.id, n > 0, .Visit(.Channel, Place { id: c.id.clone(), title: c.name.clone() })) { mut v => avatar(mut v, s, c, 20.0) }
+            }
+        }
+    }
+}
+
+fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32) {
+    let thumb_h = w * 9.0 / 16.0
+    let frame = v.style(ui.Style { radius: 10.0, bg: .Some(ink(0.025)), clip_children: true })
+    let round = v.style(ui.Style { radius: 10.0 })
+    let title = text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.95)
+    let meta = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)
+    let link = v.style(ui.Style { color: .Some(ink(0.75)), hover_color: .Some(ink(0.95)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.zero() })
+    let hit = v.style(ui.Style {
+        radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.03)), pressed_bg: .Some(ink(0.05))
+        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
+    })
+    let open: Msg = if video.is_playlist() { .Visit(.Playlist, Place { id: video.id.clone(), title: video.title.clone() }) } else { .Open(video.clone()) }
+    v.col(video.id, ui.Box { w: .Fixed(w), h: .Fixed(thumb_h + CAPTION) }) { mut v =>
+        v.stack("video", ui.Box { h: .Fixed(thumb_h + 30.0) }) { mut v =>
+            v.button_box("action", video.title, .Fill, .Fill, hit, move open)
+            v.col("face", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+                v.decorative()
+                v.stack("thumb", ui.Box { w: .Fixed(w), h: .Fixed(thumb_h), style: frame }) { mut v =>
+                    if s.thumbs.get_cloned(video.picture_id()) is .Some(image) {
+                        v.image_styled("image", ui.Size { w, h: thumb_h }, image, round)
+                        v.shared(video.picture_id())
+                    }
+                    if !video.length.is_empty() {
+                        let badge = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(6.0, 3.0), bg: .Some(ui.Color.from_rgb(0x000000, 0.8)) })
+                        let digits = text_style(mut v, 11.0, ui.FACE_MEDIUM, 0.95)
+                        v.col("corner", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+                            v.row("badge", ui.Box { w: .Hug, style: badge }) { mut v => v.text_box("length", video.length, .Hug, .Hug, digits) }
+                        }
+                    }
+                    if video.watched > 0 {
+                        let track = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.65)) })
+                        let done = v.style(ui.Style { bg: .Some(ink(0.95)) })
+                        v.col("watched", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                            v.row("track", ui.Box { h: .Fixed(4.0), style: track }) { mut v =>
+                                v.rect("done", ui.Box { w: .Fixed(w * std.num.min(video.watched, 100).to_f32() / 100.0), h: .Fill, style: done })
+                            }
+                        }
+                    }
+                }
+                v.row("t", ui.Box { pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                    let short = fitted(mut v, video.title, 13.0, ui.FACE_MEDIUM, w - 8.0)
+                    v.text_box("title", short, .Fill, .Hug, title)
+                }
+            }
+        }
+        v.row("m", ui.Box { h: .Fixed(18.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            // On a channel's own page, and in its row on New, the name is already there.
+            let named = !video.channel.is_empty() && !(s.feed is .Channel) && !(s.feed is .New)
+            let rest = v.measure_text(video.detail, ui.Font.sized(12.0, ui.FACE_REGULAR))
+            let name = if named { fitted(mut v, video.channel, 12.0, ui.FACE_REGULAR, (w - 16.0 - rest).max(70.0)) } else { "" }
+            let taken = if named { v.measure_text(name, ui.Font.sized(12.0, ui.FACE_REGULAR)) + 8.0 } else { 0.0 }
+            let detail = fitted(mut v, video.detail, 12.0, ui.FACE_REGULAR, w - 8.0 - taken)
+            if named && !video.channel_id.is_empty() { v.button_styled("channel", name, link, .Visit(.Channel, Place { id: video.channel_id.clone(), title: video.channel.clone() })) }
+            else if named { v.text_box("channel", name, .Hug, .Hug, meta) }
+            v.text_box("detail", detail, .Fill, .Hug, meta)
+        }
+    }
+}
+
+/// What a page is called, and what there is to say about it.
+fn App.heading(s: App) -> (str, str) {
+    match s.feed {
+        .New => ("New", if s.reading || s.checking > 0 { "Checking your channels" } else { "What your channels put up since you last watched them" })
+        .Home => ("For You", "")
+        .Continue => ("Continue Watching", "")
+        .History => ("History", "")
+        .Later => ("Watch Later", "")
+        .Liked => ("Liked", "")
+        .Playlists => ("Playlists", "")
+        .Search => ("Results for ${s.shown_query.trim()}", "")
+        .Channel => if find_channel(s.channels, s.place.id) is .Some(c) { (c.name.clone(), s.news_of(c)) } else { (s.place.title.clone(), "") }
+        .Playlist => (s.place.title.clone(), "")
+    }
+}
+
+fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
+    let (title, about) = s.heading()
+    let big = text_style(mut v, 22.0, ui.FACE_SEMIBOLD, 0.95)
+    let small = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
+    let c = find_channel(s.channels, s.place.id) ?? Channel { id: s.place.id.clone(), name: s.place.title.clone() }
+    let own = s.feed is .Channel
+    let room = w - 2.0 * EDGE - (if own { 190.0 } else if s.feed is .New { 160.0 } else { 0.0 })
+    v.row("head", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
+        if own { avatar(mut v, s, c, 48.0) }
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            let name = fitted(mut v, title, 22.0, ui.FACE_SEMIBOLD, room)
+            let line = fitted(mut v, about, 13.0, ui.FACE_REGULAR, room)
+            v.text_box("title", name, .Fill, .Hug, big)
+            if !line.is_empty() { v.text_box("about", line, .Fill, .Hug, small) }
+        }
+        if s.feed is .New {
+            if s.before.is_some() { word_button(mut v, "undo", "Undo", .UndoDismiss) }
+            if !s.sections.is_empty() { word_button(mut v, "seen", "Mark all seen", .Dismiss("")) }
+        }
+        if own && s.signed_in {
+            let button = v.style(ui.Style {
+                radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                bg: .Some(ink(if c.subscribed { 0.045 } else { 0.95 })), hover_bg: .Some(ink(if c.subscribed { 0.07 } else { 1.0 })), pressed_bg: .Some(ink(if c.subscribed { 0.1 } else { 0.8 }))
+                color: .Some(if c.subscribed { ink(0.95) } else { ui.Color.from_rgb(0x0e0e10, 1.0) })
+            })
+            v.button_styled("subscribe", if c.subscribed { "Unsubscribe" } else { "Subscribe" }, button, .Subscribe(!c.subscribed))
+        }
+    }
+}
+
+fn section(mut v: ui.View<Msg>, s: App, x: Section, at: u64, n: u64, w: f32) {
+    let link = v.style(ui.Style { color: .Some(ink(0.95)), hover_color: .Some(ink(0.75)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), pad: ui.Insets.zero() })
+    let name = text_style(mut v, 15.0, ui.FACE_SEMIBOLD, 0.95)
+    let quiet = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
+    let across = w * n.to_f32() + GAP * (n - 1).to_f32()
+    let shown = s.shown(x)
+    v.col_ix(at, ui.Box { gap: 12.0 }) { mut v =>
+        if !x.title.is_empty() {
+            v.row("name", ui.Box { h: .Fixed(28.0), align: .Center, gap: 10.0 }) { mut v =>
+                if find_channel(s.channels, x.channel_id) is .Some(c) {
+                    let there = Place { id: c.id.clone(), title: c.name.clone() }
+                    let more = if shown < x.videos.len() { "All ${x.videos.len()}" } else { "" }
+                    avatar(mut v, s, c, 28.0)
+                    let title = fitted(mut v, x.title, 15.0, ui.FACE_SEMIBOLD, across - 190.0)
+                    let note = fitted(mut v, x.note, 13.0, ui.FACE_REGULAR, across - 210.0 - v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)))
+                    v.button_styled("title", title, link, .Visit(.Channel, there.clone()))
+                    v.text_box("note", note, .Fill, .Hug, quiet)
+                    if !more.is_empty() { word_button(mut v, "more", more, .Visit(.Channel, there)) }
+                    word_button(mut v, "seen", "Mark seen", .Dismiss(c.id.clone()))
+                } else { v.text_box("title", x.title, .Fill, .Hug, name) }
+            }
+        }
+        for r in 0..(shown + n - 1) / n {
+            v.row_ix(r, ui.Box { gap: GAP }) { mut v => for i in r * n..std.num.min((r + 1) * n, shown) { card(mut v, s, x.videos[i], w) } }
         }
     }
 }
 
 fn note(mut v: ui.View<Msg>, big: str, small: str) {
-    let a = v.style(ui.Style { color: .Some(ink(0.95)), font: ui.Font.sized(28.0, ui.FACE_SEMIBOLD) })
-    let b = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let a = text_style(mut v, 28.0, ui.FACE_SEMIBOLD, 0.95)
+    let b = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
     v.col("note", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
         if !big.is_empty() { v.text_box("big", big, .Hug, .Hug, a) }
         v.text_box("small", small, .Hug, .Hug, b)
     }
 }
 
-fn waiting(mut v: ui.View<Msg>) {
-    v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 22.0, ink(0.6)) }
+fn waiting(mut v: ui.View<Msg>, about: str = "") {
+    let quiet = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
+    v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
+        ui.kit.spinner(mut v, "spin", 22.0, ink(0.6))
+        if !about.is_empty() { v.text_box("about", about, .Hug, .Hug, quiet) }
+    }
 }
 
+/// What a page with nothing on it says.
+fn App.nothing(s: App) -> str {
+    match s.feed {
+        .New => "You're up to date with your ${s.channels.len()} channels."
+        .Continue => "Videos you leave halfway wait here."
+        .Later => "Videos you save to Watch Later on YouTube show up here."
+        .Search => "Nothing found for ${s.shown_query.trim()}."
+        .Channel => "This channel has no full videos."
+        _ => "Nothing here."
+    }
+}
+
+/// Where the cards will be, while YouTube answers.
+fn blanks(mut v: ui.View<Msg>, n: u64, w: f32) {
+    let shape = v.style(ui.Style { radius: 10.0, bg: .Some(ink(0.015)) })
+    let line = v.style(ui.Style { radius: 4.0, bg: .Some(ink(0.015)) })
+    v.col("blanks", ui.Box { gap: 12.0 }) { mut v =>
+        for r in 0..3u64 {
+            v.row_at("blank", r, ui.Box { gap: GAP }) { mut v =>
+                for i in 0..n {
+                    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(w * 9.0 / 16.0 + CAPTION), gap: 10.0 }) { mut v =>
+                        v.decorative()
+                        v.rect("picture", ui.Box { h: .Fixed(w * 9.0 / 16.0), style: shape })
+                        v.rect("title", ui.Box { w: .Fixed(w * 0.8), h: .Fixed(12.0), style: line })
+                        v.rect("about", ui.Box { w: .Fixed(w * 0.5), h: .Fixed(10.0), style: line })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn page(mut v: ui.View<Msg>, s: App) {
+    let first_time = s.feed is .New && s.sections.is_empty() && (s.reading || s.checking > 0)
+    if s.asking && s.code.is_empty() { waiting(mut v) }
+    else if s.asking { note(mut v, s.code, "Enter this code on the page that opened in your browser.") }
+    else if !s.trouble.is_empty() { note(mut v, "", s.trouble) }
+    else if !s.signed_in && s.sections.is_empty() && !s.loading {
+        let button = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), bg: .Some(ink(0.95)), hover_bg: .Some(ink(1.0)), color: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+        v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+            v.text_box("why", "Sign in to see your own YouTube, or search for something.", .Hug, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6))
+            v.button_styled("signin", "Sign in", button, .SignIn)
+        }
+    }
+    else if first_time { waiting(mut v, "Checking your channels") }
+    else {
+        let width = s.size.w - side(s.size.w)
+        let n = columns(width)
+        let w = (width - 2.0 * EDGE - GAP * (n - 1).to_f32()) / n.to_f32()
+        v.scroll("${s.feed.name()} ${s.place.id}", ui.Box { h: .Fill, gap: 22.0, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE, bottom: EDGE, specified: true } }) { mut v =>
+            page_head(mut v, s, width)
+            for i in 0..s.sections.len() { section(mut v, s, s.sections[i], i, n, w) }
+            if s.loading { blanks(mut v, n, w) }
+            else if s.sections.is_empty() { v.text_box("nothing", s.nothing(), .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)) }
+        }
+    }
+}
+
+/// The places in the side, in its order, for command and a digit.
+const PLACES: [Feed; 7] = [.New, .Home, .Continue, .History, .Later, .Liked, .Playlists]
+
 fn browse(mut v: ui.View<Msg>, s: App) {
-    v.col("browse", ui.Box { h: .Fill }) { mut v =>
-        head(mut v, s)
-        if s.asking && s.code.is_empty() { waiting(mut v) }
-        else if s.asking { note(mut v, s.code, "Enter this code on the page that opened in your browser.") }
-        else if !s.trouble.is_empty() { note(mut v, "", s.trouble) }
-        else if s.loading { waiting(mut v) }
-        else if s.videos.is_empty() { note(mut v, "", if s.signed_in { "Nothing here." } else { "Search for something, or sign in to see your own YouTube." }) }
-        else { grid(mut v, s) }
+    for i in 0..PLACES.len() { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { cmd: true }, .Show(PLACES[i])) }
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
+    v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.row("browse", ui.Box { h: .Fill }) { mut v =>
+        side_bar(mut v, s)
+        v.col("page", ui.Box { h: .Fill }) { mut v => page(mut v, s) }
     }
 }
 
 test "the grid fits as many cards as there is room for" {
-    assert columns(400.0) == 1 && columns(1120.0) == 3 && columns(2048.0) == 7
+    assert columns(400.0) == 1 && columns(1120.0 - side(1120.0)) == 3 && columns(2048.0 - side(2048.0)) == 6
+}
+
+fn clicked(x: f32, y: f32) -> App needs { Av } { after_inputs([.Down { x, y }, .Up { x, y }]) }
+
+fn pressed(ch: u32) -> ui.Input { .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } } }
+
+/// The app after someone has done these things in its window.
+fn after_inputs(inputs: Vec<ui.Input>) -> App needs { Av } {
+    let s = App {
+        tick_fd: 0, signed_in: true, feed: .History
+        channels: [Channel { id: "UCa", name: "Ann" }]
+        videos: [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", channel_id: "UCr", detail: "3 views" }]
+    }
+    s.arrange()
+    let w = ui.Scene.open<Msg>(512, s.size.w, s.size.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    for ev in inputs {
+        w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+    }
+    s
+}
+
+test "a card opens its video, and the name on it opens the channel" {
+    provide { Av } {
+        let video = clicked(350.0, 130.0)
+        assert video.video is .Some(v) && v.id == "dQw4w9WgXcQ"
+        let channel = clicked(252.0, 256.0)
+        assert channel.video.is_none() && channel.feed is .Channel && channel.place.id == "UCr"
+        let side = clicked(80.0, 350.0)
+        assert side.feed is .Channel && side.place.id == "UCa"
+        let new = clicked(80.0, 63.0)
+        assert new.feed is .New
+    }
+}
+
+test "the keyboard goes to a page and back, and to the search" {
+    provide { Av } {
+        assert after_inputs([pressed('2')]).feed is .Home
+        assert after_inputs([pressed('2'), .Key { key: .Escape }]).feed is .History
+        let s = after_inputs([pressed('f'), .Commit { text: "hermits" }, .Key { key: .Enter }])
+        assert s.feed is .Search && s.shown_query == "hermits"
+    }
 }

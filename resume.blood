@@ -1,4 +1,5 @@
-/// Where each video was left, so it goes on from there. Kept beside the account, on this Mac.
+/// Where each video was left, so it goes on from there, and which channels' news was dismissed.
+/// Kept beside the account, on this Mac.
 namespace reel
 
 const KEEP: u64 = 500
@@ -6,9 +7,25 @@ const KEEP: u64 = 500
 @derive(Eq, Show, std.Json)
 struct Mark { id: str, at: u64 }
 
+/// Everything of a channel up to `video` is no longer new.
+@derive(Eq, Show, std.Json)
+struct Dismissed { channel: str, video: str }
+
 /// Oldest first.
 @derive(std.Json)
-struct Marks { marks: Vec<Mark> = [] }
+struct Marks { marks: Vec<Mark> = [], dismissed: Vec<Dismissed> = [] }
+
+fn Marks.dismissed_at(m: Marks, channel: str) -> str {
+    for x in m.dismissed { if x.channel == channel { return x.video.clone() } }
+    ""
+}
+
+fn Marks.dismiss(mut m: Marks, channel: str, video: str) {
+    let kept: Vec<Dismissed> = []
+    for x in m.dismissed { if x.channel != channel { kept.push(x.clone()) } }
+    kept.push(Dismissed { channel: channel.clone(), video: video.clone() })
+    m.dismissed = kept
+}
 
 fn marks_path(home: str) -> str { "${home}/Library/Application Support/reel/positions.json" }
 
@@ -46,6 +63,11 @@ test "a video goes on from where it was left" {
     assert m.start_of(v) == 90.0
     m.leave("a", 120.0, 600.0)
     assert m.marks.len() == 1 && m.start_of(v) == 120.0
+}
+
+test "places saved before channels could be dismissed still load" {
+    let m = std.json.decode<Marks>("{\"marks\":[{\"id\":\"a\",\"at\":90}]}")?
+    assert m.marks == [Mark { id: "a", at: 90 }] && m.dismissed.is_empty()
 }
 
 test "a finished video starts over" {

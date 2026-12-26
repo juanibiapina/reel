@@ -4,7 +4,7 @@ namespace reel
 
 struct Settings {
     /// The page shown at launch.
-    start: Feed = .Home
+    start: Feed = .New
     /// 0 to 100.
     volume: u64 = 100
     /// Seconds the arrow keys move.
@@ -42,16 +42,26 @@ fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
 
 fn feed_named(name: str) -> Option<Feed> {
     match name {
+        "new" => .Some(.New)
         "home" => .Some(.Home)
-        "subscriptions" => .Some(.Subscriptions)
+        "continue" => .Some(.Continue)
         "history" => .Some(.History)
+        "later" => .Some(.Later)
+        "liked" => .Some(.Liked)
+        "playlists" => .Some(.Playlists)
         _ => .None
     }
 }
 
 fn Feed.name(f: Feed) -> str {
-    match f { .Home => "home", .Subscriptions => "subscriptions", .History => "history", .Search => "search" }
+    match f {
+        .New => "new", .Home => "home", .Continue => "continue", .History => "history", .Later => "later", .Liked => "liked"
+        .Playlists => "playlists", .Search => "search", .Channel => "channel", .Playlist => "playlist"
+    }
 }
+
+/// The pages that have a name of their own, for the settings file and for `reel show`.
+const PAGE_NAMES: str = "new, home, continue, history, later, liked or playlists"
 
 /// Bad keys and values are named in `problems`; the rest of the file still counts.
 fn read_settings(text: str) -> Settings {
@@ -62,7 +72,7 @@ fn read_settings(text: str) -> Settings {
             match e.key {
                 "start" => {
                     if doc.get_str("start") is .Some(name) && feed_named(name) is .Some(f) { s.start = f }
-                    else { s.problems.push("start must be \"home\", \"subscriptions\" or \"history\"") }
+                    else { s.problems.push("start must be one of ${PAGE_NAMES}") }
                 }
                 "volume" => s.volume = s.whole(doc, "volume", 0, 100, s.volume)
                 "skip" => s.skip = s.whole(doc, "skip", 1, 600, s.skip)
@@ -117,7 +127,7 @@ test "settings read back what they print" {
 
 test "a bad line is named and the others still count" {
     let s = read_settings("volume = 400\nskip = 5\ncolour = 1\nstart = \"search\"\n")
-    assert s.volume == 100 && s.skip == 5 && s.start is .Home
-    assert s.problems == ["volume must be a whole number from 0 to 100", "colour is not a setting", "start must be \"home\", \"subscriptions\" or \"history\""]
+    assert s.volume == 100 && s.skip == 5 && s.start is .New
+    assert s.problems == ["volume must be a whole number from 0 to 100", "colour is not a setting", "start must be one of ${PAGE_NAMES}"]
     assert read_settings("volume = = 3").problems.len() == 1
 }

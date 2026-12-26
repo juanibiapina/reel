@@ -6,14 +6,23 @@ const THUMB_H: u32 = 270
 
 @derive(Eq, Show)
 enum Job {
-    Load { turn: u64, feed: Feed, query: str, locale: Locale }
+    Load { turn: u64, feed: Feed, place: Place, query: str, locale: Locale }
+    Library { locale: Locale }
+    Uploads { id: str, faceless: bool, locale: Locale }
+    Subscribe { place: Place, on: bool, locale: Locale }
     SignIn
     SignOut
 }
 
 enum News {
     Videos { turn: u64, videos: Vec<Video> }
+    /// `id` is a video's, or the address of a channel's picture.
     Thumb { id: str, pixels: Vec<u8> }
+    Library { library: Library }
+    Uploads { id: str, name: str, avatar: str, videos: Vec<Video> }
+    Subscribed { place: Place, on: bool }
+    /// The channels couldn't be read. The page in view is not to blame.
+    NoLibrary { trouble: Trouble }
     Code { shown: str, url: str }
     SignedIn { saved: Saved }
     Failed { trouble: Trouble }
@@ -38,8 +47,22 @@ fn token_of(session: std.sync.Mutex<Session>) -> str needs { Net } fails { Troub
 
 fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.tasks.Tasks } fails { Trouble } {
     match move job {
-        .Load { turn, feed, query, locale } => {
-            load_feed(feed, query, token_of(session)?, locale) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
+        .Library { locale } => {
+            let library = try { fetch_library(token_of(session)?, locale)? } catch { t => { tell(news, .NoLibrary { trouble: t }); return } }
+            tell(news, .Library { library: move library })
+        }
+        // One channel that doesn't answer keeps what was known of it.
+        .Uploads { id, faceless, locale } => {
+            let (name, videos) = try { fetch_uploads(id, token_of(session)?, locale)? } catch { _ => ("", Vec.new<Video>()) }
+            let avatar = if faceless { try { fetch_avatar(videos, token_of(session)?, locale)? } catch { _ => "" } } else { "" }
+            tell(news, .Uploads { id, name, avatar, videos })
+        }
+        .Subscribe { place, on, locale } => {
+            set_subscribed(place.id, on, token_of(session)?, locale)?
+            tell(news, .Subscribed { place, on })
+        }
+        .Load { turn, feed, place, query, locale } => {
+            load_feed(feed, query, token_of(session)?, locale, place) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
         }
         .SignIn => {
             let code = ask_code()?
@@ -60,9 +83,17 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
 fn work_thumbs(ids: std.sync.Channel<str>, news: std.sync.Channel<News>) needs { Net } {
     loop {
         let id = ids.recv() catch { _ => break }
-        let pixels = try thumb(id)
+        let pixels = try { if id.starts_with("https://") { face(id)? } else { thumb(id)? } }
         if move pixels is .Ok(p) { tell(news, .Thumb { id, pixels: move p }) }
     }
+}
+
+const FACE: u32 = 88
+
+fn face(url: str) -> Vec<u8> needs { Net } fails { Trouble } {
+    let full = image.decode(fetch(url)?, image.Caps {}) catch { _ => fail .Unreadable }
+    let small = image.resample(full, FACE, FACE, .Bilinear) catch { _ => fail .Unreadable }
+    small.pixels
 }
 
 fn thumb(id: str) -> Vec<u8> needs { Net } fails { Trouble } {

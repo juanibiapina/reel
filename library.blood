@@ -1,0 +1,377 @@
+/// The channels you follow, and what each one has put up since you last watched it. A channel is
+/// here when you subscribe to it, or have watched it more than once lately.
+namespace reel
+
+/// How many videos of the history are read: enough to know the channels, for about eight requests.
+const REMEMBER: u64 = 120
+/// How long the videos of a subscription stay new when none of its latest have been watched.
+const FORTNIGHT: u64 = 14 * 24 * 60
+/// Coming to New after this long asks YouTube again, and a window left open asks by itself after the
+/// second.
+const STALE_NS: u64 = 600_000_000_000
+const UNATTENDED_NS: u64 = 1_800_000_000_000
+
+/// `uploads` are its latest, newest first.
+@derive(Eq, Show, std.Json)
+struct Channel { id: str, name: str = "", avatar: str = "", subscribed: bool = false, uploads: Vec<Video> = [] }
+
+/// Kept on disk, so the window opens on what was known last time.
+@derive(std.Json)
+struct Library { channels: Vec<Channel> = [], history: Vec<Video> = [] }
+
+/// Videos drawn under one heading.
+struct Section { title: str = "", note: str = "", channel_id: str = "", videos: Vec<Video> = [] }
+
+fn library_path(home: str) -> str { "${home}/Library/Caches/com.juanibiapina.reel/library.json" }
+
+fn load_library(home: str) -> Library needs { std.sys.Fs } {
+    try { std.json.decode<Library>(std.sys.Fs.read_text(library_path(home))?)? } catch {
+        std.sys.IoError { .. } => Library {}
+        std.Malformed { .. } => Library {}
+        std.json.Bad { .. } => Library {}
+    }
+}
+
+/// Asked for in English, whatever the setting, because `age` reads the answer.
+fn library_locale(locale: Locale) -> Locale { Locale { language: "en", country: locale.country.clone() } }
+
+fn fetch_library(token: str, locale: Locale) -> Library needs { Net } fails { Trouble } {
+    if token.is_empty() { fail .SignedOut }
+    let subscribed = read_channels(browse_page("FEsubscriptions", token, locale)?)?
+    let history: Vec<Video> = []
+    load_feed(.History, "", token, locale, Place {}, REMEMBER) { move page => for v in page { history.push(v.clone()) } }?
+    Library { channels: follow(subscribed, history), history }
+}
+
+/// The channels watched last come first, then the other subscriptions as YouTube sorts them.
+fn follow(subscribed: Vec<Channel>, history: Vec<Video>) -> Vec<Channel> {
+    let times: Map<str, u64> = Map.new()
+    for v in history { if !v.channel_id.is_empty() { times.insert(v.channel_id.clone(), (times.lookup(v.channel_id) ?? 0) + 1) } }
+    let out: Vec<Channel> = []
+    let known: Set<str> = Set.new()
+    for v in history {
+        if v.channel_id.is_empty() || known.contains(v.channel_id) { continue }
+        let mine = find_channel(subscribed, v.channel_id)
+        if mine is .None && (times.lookup(v.channel_id) ?? 0) < 2 { continue }
+        known.insert(v.channel_id.clone())
+        out.push(mine ?? Channel { id: v.channel_id.clone(), name: v.channel.clone() })
+    }
+    for c in subscribed { if known.insert(c.id.clone()) { out.push(c.clone()) } }
+    out
+}
+
+fn find_channel(channels: Vec<Channel>, id: str) -> Option<Channel> {
+    for c in channels { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+/// A channel's latest uploads, and the name it goes by: a video made with others says "and 2 more".
+fn fetch_uploads(id: str, token: str, locale: Locale) -> (str, Vec<Video>) needs { Net } fails { Trouble } {
+    let answer = browse_page(uploads_id(id), token, locale)?
+    let seen: Set<str> = Set.new()
+    let (videos, _) = read_page(answer, mut seen)?
+    let owner = "contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.twoColumnRenderer.leftColumn.entityMetadataRenderer.bylines.0.lineRenderer.items.1.lineItemRenderer.text"
+    let name = words(std.json.Cursor.new(answer), owner) catch { std.json.Bad { .. } => "" }
+    (name.trim().clone(), videos)
+}
+
+/// A channel's picture, from the page of a video of its own. One made with others shows several.
+fn fetch_avatar(uploads: Vec<Video>, token: str, locale: Locale) -> str needs { Net } fails { Trouble } {
+    let at = "contents.singleColumnWatchNextResults.results.results.contents.0.itemSectionRenderer.contents.0.videoMetadataRenderer.owner.videoOwnerRenderer.thumbnail.thumbnails.0.url"
+    for i in 0..std.num.min(uploads.len(), 3) {
+        let answer = fetch("${API}next", request("\"videoId\":${quoted(uploads[i].id)}", locale), token)?
+        let url = text_at(std.json.Cursor.new(answer), at) catch { std.json.Bad { .. } => "" }
+        if !url.starts_with("https://") { continue }
+        let size = url.find("=s") ?? url.len()
+        return "${url[0..size]}=s88-c-k-c0x00ffffff-no-rj"
+    }
+    ""
+}
+
+fn set_subscribed(id: str, on: bool, token: str, locale: Locale) needs { Net } fails { Trouble } {
+    if token.is_empty() { fail .SignedOut }
+    let _ = fetch("${API}subscription/${if on { "subscribe" } else { "unsubscribe" }}", request("\"channelIds\":[${quoted(id)}]", locale), token)?
+}
+
+/// The subscriptions, from the tabs beside YouTube's own page of them. Its A-Z list holds them all
+/// and follows a few it likes better, so what came before it is dropped.
+fn read_channels(bytes: [u8]) -> Vec<Channel> fails { Trouble } {
+    let out: Vec<Channel> = []
+    gather_channels(std.json.Cursor.new(bytes), mut out) catch { std.json.Bad { .. } => fail .Unreadable }
+    out
+}
+
+fn gather_channels(c: std.json.Cursor, mut out: Vec<Channel>) fails { std.json.Bad } {
+    match c.kind()? {
+        .Object => {
+            let fields = c
+            while fields.next_field()? is .Some(f) {
+                let key = std.text.from_utf8_slice(f.key_raw) catch { std.Malformed { .. } => "" }
+                if key == "tabRenderer" {
+                    if text_at(f.value, "title")? == "A-Z" { out.clear() }
+                    let id = channel_in(text_at(f.value, "endpoint.browseEndpoint.params")?)
+                    if !id.is_empty() {
+                        let picture = text_at(f.value, "thumbnail.thumbnails.1.url")?
+                        out.push(Channel { id, name: text_at(f.value, "title")?.trim().clone(), avatar: if picture.starts_with("//") { "https:${picture}" } else { picture }, subscribed: true })
+                    }
+                } else { gather_channels(f.value, mut out)? }
+            }
+        }
+        .Array => {
+            let items = c
+            while items.next_elem()? is .Some(item) { gather_channels(item, mut out)? }
+        }
+        _ => {}
+    }
+}
+
+/// The channel id inside a tab's address: five bytes of wrapping, then the id.
+fn channel_in(params: str) -> str {
+    let plain = params.replace("%3D", "=")
+    let bytes = std.enc.base64_decode_vec_with(std.bytes.of_str(plain), .Url, .Lenient) catch { std.Malformed { .. } => return "" }
+    if bytes.len() < 29 { return "" }
+    let id = std.text.from_utf8(bytes.slice(5, 29)) catch { std.Malformed { .. } => return "" }
+    if id.starts_with("UC") { id } else { "" }
+}
+
+/// Minutes since a video came out, from the "2w ago" that ends its detail. `None` for one that is
+/// announced or live.
+fn age(detail: str) -> Option<u64> {
+    if !detail.ends_with(" ago") { return .None }
+    let parts = detail[0..detail.len() - 4].clone().split(" · ")
+    let last = parts[parts.len() - 1].trim()
+    let at: u64 = 0
+    while at < last.len() && !std.text.is_ascii_digit(last.byte(at)) { at += 1 }
+    let end = at
+    while end < last.len() && std.text.is_ascii_digit(last.byte(end)) { end += 1 }
+    let n = std.num.parse_u64(last[at..end]) catch { _ => return .None }
+    let each: u64 = match last[end..last.len()].trim() {
+        "min" => 1
+        "h" => 60
+        "d" => 1440
+        "w" => 10_080
+        "mo" => 43_200
+        "y" => 525_600
+        _ => 0
+    }
+    .Some(n * each)
+}
+
+/// How much of a video has been watched, in percent. YouTube's lists can be behind its history.
+fn App.progress(s: App, v: Video) -> u64 { std.num.max(v.watched, s.watched.lookup(v.id) ?? 0) }
+
+/// How many of a channel's uploads, from the newest, came after the last one watched or dismissed. With
+/// neither, those of the last two weeks for a subscription, and none for a channel only passed by.
+fn App.fresh(s: App, c: Channel) -> u64 {
+    let recent: u64 = 0
+    let dismissed = s.marks.dismissed_at(c.id)
+    for i in 0..c.uploads.len() {
+        if s.progress(c.uploads[i]) > 0 || c.uploads[i].id == dismissed { return i }
+        if c.subscribed && (age(c.uploads[i].detail) ?? std.u64.MAX) <= FORTNIGHT { recent = i + 1 }
+    }
+    recent
+}
+
+/// "2 new since THE LAST ONE WATCHED", or that there is nothing.
+fn App.news_of(s: App, c: Channel) -> str {
+    let n = s.fresh(c)
+    let last = if n < c.uploads.len() && s.progress(c.uploads[n]) > 0 { c.uploads[n].title.clone() } else { "" }
+    if n < c.uploads.len() && c.uploads[n].id == s.marks.dismissed_at(c.id) && last.is_empty() { return if n == 0 { "Up to date" } else { "${n} new" } }
+    if last.is_empty() { if !c.subscribed { "You haven't watched any of the latest" } else if n == 0 { "Nothing in the last two weeks" } else { "${n} in the last two weeks" } }
+    else if n == 0 { "Up to date. You last watched ${last}" }
+    else { "${n} new since ${last}" }
+}
+
+fn earlier(a: (u64, u64), b: (u64, u64)) -> std.Ordering {
+    if a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) { .Less } else if a == b { .Equal } else { .Greater }
+}
+
+/// Lays the page out as headings with videos under them, from what is loaded and what is known.
+fn App.arrange(mut s: App) {
+    let out: Vec<Section> = []
+    match s.feed {
+        .New => {
+            let order: Vec<(u64, u64)> = []
+            for i in 0..s.channels.len() {
+                if s.fresh(s.channels[i]) > 0 { order.push((age(s.channels[i].uploads[0].detail) ?? 0, i)) }
+            }
+            order.sort_by { a, b => earlier(a, b) }
+            for (_, i) in order {
+                let c = s.channels[i].clone()
+                out.push(Section { title: c.name.clone(), note: s.news_of(c), channel_id: c.id.clone(), videos: c.uploads.slice(0, s.fresh(c)) })
+            }
+        }
+        .Continue => {
+            let left: Vec<Video> = []
+            for v in s.history { if v.watched > BARELY && v.watched < DONE { left.push(v.clone()) } }
+            out.push(Section { videos: left })
+        }
+        .Channel => {
+            let known = find_channel(s.channels, s.place.id)
+            let n: u64 = if known is .Some(c) { std.num.min(s.fresh(c), s.videos.len()) } else { 0 }
+            if n > 0 { out.push(Section { title: "New", videos: s.videos.slice(0, n) }) }
+            out.push(Section { title: if n > 0 { "Earlier" } else { "" }, videos: s.videos.slice(n, s.videos.len()) })
+        }
+        _ => {
+            for v in s.videos {
+                let at = out.len()
+                for i in 0..out.len() { if out[i].title == v.shelf { at = i } }
+                if at == out.len() { out.push(Section { title: v.shelf.clone() }) }
+                out[at].videos.push(v.clone())
+            }
+        }
+    }
+    s.sections.clear()
+    for x in out {
+        let videos: Vec<Video> = []
+        for v in x.videos { videos.push(Video { watched: s.progress(v), ..v.clone() }) }
+        if !videos.is_empty() { s.sections.push(Section { title: x.title.clone(), note: x.note.clone(), channel_id: x.channel_id.clone(), videos }) }
+    }
+    s.want_pictures()
+}
+
+/// New shows one row of each channel, and its page has the rest. For You leaves out what would
+/// only start another row.
+fn App.shown(s: App, x: Section) -> u64 {
+    let n = columns(s.size.w - side(s.size.w))
+    let all = x.videos.len()
+    if all <= n { all } else if s.feed is .New { n } else if s.feed is .Home { all / n * n } else { all }
+}
+
+/// Asks once for every picture the page needs and doesn't have.
+fn App.want_pictures(mut s: App) {
+    let need: Vec<str> = []
+    for c in s.channels { if !c.avatar.is_empty() { need.push(c.avatar.clone()) } }
+    for x in s.sections { for i in 0..s.shown(x) { need.push(x.videos[i].picture_id()) } }
+    for id in need { if s.asked.insert(id.clone()) { s.wanted.push(id.clone()) } }
+}
+
+/// Takes a channel off New, or all of them when `id` is empty, until it puts up something else.
+fn App.dismiss(mut s: App, id: str) {
+    s.before = .Some(s.marks.dismissed.clone())
+    for c in s.channels { if (id.is_empty() || c.id == id) && s.fresh(c) > 0 { s.marks.dismiss(c.id, c.uploads[0].id) } }
+    s.marked = true
+    s.arrange()
+}
+
+fn App.undo_dismiss(mut s: App) {
+    if s.before is .Some(old) { s.marks.dismissed = old.clone(); s.marked = true }
+    s.before = .None
+    s.arrange()
+}
+
+fn App.refresh_library(mut s: App) {
+    if !s.signed_in || s.checking > 0 || s.reading { return }
+    s.reading = true
+    s.library_ns = std.perf.now_ns()
+    s.quiet.push(.Library { locale: library_locale(s.locale()) })
+}
+
+/// The fresh list of channels keeps the uploads known so far until every channel has answered, so
+/// the page changes once.
+fn App.hear_library(mut s: App, move library: Library) {
+    s.reading = false
+    s.remember(library.history)
+    s.coming.clear()
+    for c in library.channels {
+        let old = find_channel(s.channels, c.id) ?? Channel { id: c.id.clone() }
+        let avatar = if c.avatar.is_empty() { old.avatar.clone() } else { c.avatar.clone() }
+        s.quiet.push(.Uploads { id: c.id.clone(), faceless: avatar.is_empty(), locale: library_locale(s.locale()) })
+        s.coming.push(Channel { uploads: old.uploads.clone(), avatar, ..c.clone() })
+    }
+    s.checking = s.coming.len()
+    if s.channels.is_empty() { s.channels = s.coming.clone() }
+    s.arrange()
+}
+
+fn App.remember(mut s: App, history: Vec<Video>) {
+    s.history = history.clone()
+    for v in history { s.watched.insert(v.id.clone(), std.num.max(std.num.max(v.watched, 1), s.watched.lookup(v.id) ?? 0)) }
+}
+
+fn App.hear_uploads(mut s: App, id: str, name: str, avatar: str, videos: Vec<Video>) {
+    if s.checking == 0 { return }
+    s.checking -= 1
+    for i in 0..s.coming.len() {
+        if s.coming[i].id != id || videos.is_empty() { continue }
+        s.coming[i].uploads = videos.clone()
+        if !name.is_empty() { s.coming[i].name = name.clone() }
+        if !avatar.is_empty() { s.coming[i].avatar = avatar.clone() }
+    }
+    if s.checking > 0 { return }
+    s.channels = std.mem.take(mut s.coming)
+    s.keep_library = true
+    s.arrange()
+}
+
+fn App.hear_subscribed(mut s: App, place: Place, on: bool) {
+    let known = false
+    for i in 0..s.channels.len() { if s.channels[i].id == place.id { s.channels[i].subscribed = on; known = true } }
+    for i in 0..s.coming.len() { if s.coming[i].id == place.id { s.coming[i].subscribed = on } }
+    if !known && on {
+        let uploads = if s.feed is .Channel && s.place.id == place.id { s.videos.clone() } else { [] }
+        let all: Vec<Channel> = [Channel { id: place.id.clone(), name: place.title.clone(), subscribed: true, uploads }]
+        for c in s.channels { all.push(c.clone()) }
+        s.channels = move all
+    }
+    s.keep_library = true
+    s.arrange()
+}
+
+/// YouTube says 10 for anything from a glance up, and people leave before the credits.
+const BARELY: u64 = 10
+const DONE: u64 = 95
+
+fn upload(id: str, watched: u64, detail: str) -> Video { Video { id: id.clone(), title: "T${id}", watched, detail: detail.clone() } }
+
+test "ages read as minutes" {
+    assert age("1K views · 49 min ago") == .Some(49) && age("17h ago") == .Some(1020) && age("506K views · 2w ago") == .Some(20_160)
+    assert age("4 views · 2mo ago") == .Some(86_400) && age("Streamed 1d ago") == .Some(1440)
+    assert age("31 watching") == .None && age("") == .None
+}
+
+test "new is what came after the last one watched, wherever YouTube says it was watched" {
+    let s = App { tick_fd: 0 }
+    let c = Channel { id: "UC1", uploads: [upload("a", 0, "1d ago"), upload("b", 0, "2w ago"), upload("c", 10, "1mo ago"), upload("d", 0, "2mo ago")] }
+    assert s.fresh(c) == 2 && s.news_of(c) == "2 new since Tc"
+    s.watched.insert("a", 1)
+    assert s.fresh(c) == 0 && s.news_of(c) == "Up to date. You last watched Ta"
+}
+
+test "a subscription never watched is new for two weeks" {
+    let s = App { tick_fd: 0 }
+    let c = Channel { id: "UC1", subscribed: true, uploads: [upload("a", 0, "1d ago"), upload("b", 0, "2w ago"), upload("c", 0, "1mo ago")] }
+    assert s.fresh(c) == 2 && s.news_of(c) == "2 in the last two weeks"
+    c.subscribed = false
+    assert s.fresh(c) == 0
+}
+
+test "a dismissed channel is new again with its next video, and dismissing can be undone" {
+    let c = Channel { id: "UC1", subscribed: true, uploads: [upload("a", 0, "1d ago"), upload("b", 0, "2d ago")] }
+    let s = App { tick_fd: 0, channels: [c.clone()] }
+    s.dismiss("")
+    assert s.fresh(c) == 0 && s.sections.is_empty()
+    let later = Channel { id: "UC1", subscribed: true, uploads: [upload("z", 0, "1h ago"), upload("a", 0, "1d ago")] }
+    assert s.fresh(later) == 1
+    s.undo_dismiss()
+    assert s.fresh(c) == 2 && s.sections.len() == 1
+}
+
+test "the library is what you subscribe to and what you watched twice" {
+    let subs: Vec<Channel> = [Channel { id: "UCa", subscribed: true }, Channel { id: "UCb", subscribed: true }]
+    let history: Vec<Video> = []
+    for id in ["UConce", "UCtwice", "UCb", "UCtwice"] { history.push(Video { id: "v", channel: "N", channel_id: id.clone() }) }
+    let ids = ""
+    for c in follow(subs, history) { ids.push("${c.id} ") }
+    assert ids == "UCtwice UCb UCa "
+}
+
+test "the A-Z tabs are the subscriptions" {
+    let hank = """
+{"tabRenderer":{"title":"Hank Green","endpoint":{"browseEndpoint":{"params":"igMaChhVQ09UMmlMb3YwVjdSZTdrdV8zVUJ0Y1E%3D"}},"thumbnail":{"thumbnails":[{"url":"//a/s48"},{"url":"//a/s88"}]}}}
+"""
+    let found = read_channels(std.bytes.of_str("""
+{"tabs":[{"tabRenderer":{"title":"All"}},${hank},{"tabRenderer":{"title":"A-Z"}},${hank}]}
+"""))?
+    assert found == [Channel { id: "UCOT2iLov0V7Re7ku_3UBtcQ", name: "Hank Green", avatar: "https://a/s88", subscribed: true }]
+}

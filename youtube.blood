@@ -4,11 +4,21 @@ namespace reel
 const API: str = "https://www.youtube.com/youtubei/v1/"
 const CLIENT_VERSION: str = "7.20261220.19.00"
 
-@derive(Eq, Show)
-struct Video { id: str, title: str = "", channel: str = "", detail: str = "", length: str = "", watched: u64 = 0 }
+/// `shelf` is the row YouTube put it in. A playlist has the same card, and is one when `face`, the
+/// video whose picture it wears, isn't its own id.
+@derive(Eq, Show, std.Json)
+struct Video { id: str, title: str = "", channel: str = "", channel_id: str = "", detail: str = "", length: str = "", watched: u64 = 0, shelf: str = "", face: str = "" }
+
+fn Video.is_playlist(v: Video) -> bool { !v.face.is_empty() }
+
+fn Video.picture_id(v: Video) -> str { if v.is_playlist() { v.face.clone() } else { v.id.clone() } }
 
 @derive(Copy, Eq, Show)
-enum Feed { Home, Subscriptions, History, Search }
+enum Feed { New, Home, Continue, History, Later, Liked, Playlists, Search, Channel, Playlist }
+
+/// The channel or playlist a page is about, for the two feeds that need one.
+@derive(Eq, Show)
+struct Place { id: str = "", title: str = "" }
 
 /// The language and country YouTube answers for.
 @derive(Eq, Show)
@@ -28,8 +38,25 @@ fn request(fields: str, locale: Locale = Locale {}) -> str {
 """
 }
 
-fn Feed.browse_id(f: Feed) -> str {
-    match f { .Home => "FEwhat_to_watch", .Subscriptions => "FEsubscriptions", .History => "FEhistory", .Search => "" }
+/// `""` for the pages that don't come from one address.
+fn Feed.browse_id(f: Feed, place: Place = Place {}) -> str {
+    match f {
+        .Home => "FEwhat_to_watch"
+        .History => "FEhistory"
+        .Later => "VLWL"
+        .Liked => "VLLL"
+        .Playlists => "FEplaylist_aggregation"
+        .Channel => uploads_id(place.id)
+        .Playlist => "VL${place.id}"
+        .New | .Continue | .Search => ""
+    }
+}
+
+/// The list YouTube keeps of a channel's full videos, newest first and without its shorts.
+fn uploads_id(channel_id: str) -> str { if channel_id.len() > 2 { "VLUULF${channel_id[2..channel_id.len()]}" } else { "" } }
+
+fn browse_page(browse_id: str, token: str, locale: Locale) -> Vec<u8> needs { Net } fails { Trouble } {
+    fetch("${API}browse", request("\"browseId\":${quoted(browse_id)}", locale), token)?
 }
 
 /// Enough to choose from without asking YouTube for pages nobody scrolls to.
@@ -37,19 +64,19 @@ const PLENTY: u64 = 60
 const PAGES: u64 = 8
 
 /// Hands over a feed page by page as it arrives.
-fn load_feed(feed: Feed, query: str, token: str, locale: Locale, page: |move Vec<Video>| -> ()) needs { Net } fails { Trouble } {
-    if feed is .Subscriptions || feed is .History { if token.is_empty() { fail .SignedOut } }
+fn load_feed(feed: Feed, query: str, token: str, locale: Locale, place: Place = Place {}, plenty: u64 = PLENTY, page: |move Vec<Video>| -> ()) needs { Net } fails { Trouble } {
+    if feed is .History || feed is .Later || feed is .Liked || feed is .Playlists { if token.is_empty() { fail .SignedOut } }
     let way = if feed is .Search { "search" } else { "browse" }
     let ask = match feed {
         .Search => "\"query\":${quoted(query)}"
-        _ => "\"browseId\":\"${feed.browse_id()}\""
+        _ => "\"browseId\":${quoted(feed.browse_id(place))}"
     }
     let seen: Set<str> = Set.new()
     for n in 0..PAGES {
         let answer = fetch("${API}${way}", request(ask, locale), token) catch { t => { if n == 0 { fail t }; return } }
         let (videos, next) = read_page(answer, mut seen)?
         page(move videos)
-        if next.is_empty() || seen.len() >= PLENTY { return }
+        if next.is_empty() || seen.len() >= plenty { return }
         ask = "\"continuation\":${quoted(next)}"
     }
 }
@@ -59,12 +86,12 @@ fn load_feed(feed: Feed, query: str, token: str, locale: Locale, page: |move Vec
 fn read_page(bytes: [u8], mut seen: Set<str>) -> (Vec<Video>, str) fails { Trouble } {
     let out: Vec<Video> = []
     let next = ""
-    gather(std.json.Cursor.new(bytes), false, mut out, mut seen, mut next) catch { std.json.Bad { .. } => fail .Unreadable }
+    gather(std.json.Cursor.new(bytes), "", false, mut out, mut seen, mut next) catch { std.json.Bad { .. } => fail .Unreadable }
     (out, next)
 }
 
 /// `in_row` is inside a shelf, whose own next page is more of that shelf rather than of the feed.
-fn gather(c: std.json.Cursor, in_row: bool, mut out: Vec<Video>, mut seen: Set<str>, mut next: str) fails { std.json.Bad } {
+fn gather(c: std.json.Cursor, shelf: str, in_row: bool, mut out: Vec<Video>, mut seen: Set<str>, mut next: str) fails { std.json.Bad } {
     match c.kind()? {
         .Object => {
             let fields = c
@@ -77,17 +104,22 @@ fn gather(c: std.json.Cursor, in_row: bool, mut out: Vec<Video>, mut seen: Set<s
                         if !in_row { next = text_at(f.value, "continuation")? }
                         Option<Video>.None
                     }
+                    "shelfRenderer" => {
+                        let title = words(f.value, "headerRenderer.shelfHeaderRenderer.avatarLockup.avatarLockupRenderer.title")?
+                        gather(f.value, title.trim(), in_row, mut out, mut seen, mut next)?
+                        Option<Video>.None
+                    }
                     _ => {
-                        gather(f.value, in_row || key == "horizontalListRenderer", mut out, mut seen, mut next)?
+                        gather(f.value, shelf, in_row || key == "horizontalListRenderer", mut out, mut seen, mut next)?
                         Option<Video>.None
                     }
                 }
-                if move video is .Some(v) { if seen.insert(v.id.clone()) { out.push(move v) } }
+                if move video is .Some(v) { if seen.insert(v.id.clone()) { out.push(Video { shelf: shelf.clone(), ..move v }) } }
             }
         }
         .Array => {
             let items = c
-            while items.next_elem()? is .Some(item) { gather(item, in_row, mut out, mut seen, mut next)? }
+            while items.next_elem()? is .Some(item) { gather(item, shelf, in_row, mut out, mut seen, mut next)? }
         }
         _ => {}
     }
@@ -155,12 +187,30 @@ fn says_something(s: str) -> bool {
     false
 }
 
+/// The channel a tile leads to: its name is a link, or its menu has one.
+fn channel_of(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    let link = "navigationEndpoint.browseEndpoint.browseId"
+    let named = text_at(c, "metadata.tileMetadataRenderer.lines.0.lineRenderer.items.0.lineItemRenderer.text.runs.0.${link}")?
+    if named.starts_with("UC") { return named }
+    if dig(c, "onLongPressCommand.showMenuCommand.menu.menuRenderer.items")? is .Some(items) {
+        while items.next_elem()? is .Some(item) {
+            let id = text_at(item, "menuNavigationItemRenderer.${link}")?
+            if id.starts_with("UC") { return id }
+        }
+    }
+    ""
+}
+
 /// `None` for channels, shorts, and the advertisements YouTube mixes into the page. The channel is
 /// a line of its own, or what comes first on the only line; a channel's own page leaves it out and
 /// opens that line with the icon for views.
 fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     let id = text_at(c, "onSelectCommand.watchEndpoint.videoId")?
-    if id.len() != 11 { return .None }
+    let face = ""
+    if text_at(c, "contentType")? == "TILE_CONTENT_TYPE_PLAYLIST" {
+        id = text_at(c, "contentId")?
+        face = between(text_at(c, "header.tileHeaderRenderer.thumbnail.thumbnails.0.url")?, "/vi/", "/") ?? "none"
+    } else if id.len() != 11 { return .None }
     let channel = ""
     let detail = ""
     let line_no: u64 = 0
@@ -192,7 +242,7 @@ fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
             if watched == 0 { watched = number_at(o, "thumbnailOverlayResumePlaybackRenderer.percentDurationWatched")? }
         }
     }
-    .Some(Video { title: words(c, "metadata.tileMetadataRenderer.title")?.trim().clone(), channel, detail, length, watched, id })
+    .Some(Video { title: words(c, "metadata.tileMetadataRenderer.title")?.trim().clone(), channel_id: channel_of(c)?, channel, detail, length, watched, id, face })
 }
 
 fn joined(a: str, b: str) -> str {

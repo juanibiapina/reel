@@ -6,11 +6,15 @@ enum Win { Main, Cover }
 @derive(Eq, Show)
 enum Msg {
     Tick, Called, Resized { w: f32, h: f32 }, Quit
-    Show(Feed), Query(str), Search(str), Open(Video), SignIn, SignOut
+    Show(Feed), Visit(Feed, Place), Query(str), Search(str), Open(Video), Subscribe(bool), SignIn, SignOut
+    /// A channel's id, or `""` for every channel.
+    Dismiss(str), UndoDismiss, Find, Refresh, Unattended
     TogglePlay, ToggleFull, Tap, TapAlone(u64), Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
-    /// Escape: out of full screen first, then out of the video.
+    /// Escape: out of full screen first, then out of the video, then to the page before.
     Back
 }
+
+struct Step { feed: Feed, place: Place, query: str }
 
 struct App {
     tick_fd: i32
@@ -21,14 +25,37 @@ struct App {
     volume: u64 = 100
     home: str = ""
     now: u64 = 0
+    opens_at: Rect = Rect { w: 1120.0, h: 700.0 }
     size: Rect = Rect { w: 1120.0, h: 700.0 }
     // Choosing
-    feed: Feed = .Home
+    feed: Feed = .New
+    place: Place = Place {}
     query: str = ""
+    /// What the page of results in view was asked for, while `query` is being typed.
+    shown_query: str = ""
     turn: u64 = 0
     loading: bool = false
+    /// The page's videos as they came, and as they are laid out.
     videos: Vec<Video> = []
+    sections: Vec<Section> = []
     thumbs: Map<str, ui.ImageId> = Map.new()
+    /// Channels' pictures by address. They stay, as the side shows them always.
+    faces: Map<str, ui.ImageId> = Map.new()
+    asked: Set<str> = Set.new()
+    /// The pages gone through to get here.
+    trail: Vec<Step> = []
+    /// What was dismissed before the last time, while it can be undone.
+    before: Option<Vec<Dismissed>> = .None
+    // The library
+    channels: Vec<Channel> = []
+    history: Vec<Video> = []
+    watched: Map<str, u64> = Map.new()
+    /// The list being checked, and how many of its channels haven't answered.
+    coming: Vec<Channel> = []
+    checking: u64 = 0
+    reading: bool = false
+    library_ns: u64 = 0
+    keep_library: bool = false
     trouble: str = ""
     /// The sign in code while it can still be entered, and whether its page is on screen.
     code: str = ""
@@ -45,6 +72,9 @@ struct App {
     marked_at: f64 = 0.0
     // Sent to the workers after each turn
     jobs: Vec<Job> = []
+    /// For workers of their own, so checking the channels never holds up a page.
+    quiet: Vec<Job> = []
+    wanted: Vec<str> = []
     marks: Marks = Marks {}
     marked: bool = false
     forget: bool = false
@@ -70,7 +100,7 @@ fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
 }
 
 fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
-    sh.window(.Main, "reel", 1120.0, 700.0)
+    sh.window(.Main, "reel", s.opens_at.w, s.opens_at.h)
     sh.on_change { w => .Resized { w: w.w, h: w.h } }
     if s.stage.covering(s.now) {
         sh.window_with(.Cover, "reel full screen", ui.app.WindowSpec {
@@ -84,17 +114,35 @@ fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     sh.fd(s.tick_fd, .Tick)
     // The display's own clock stops while it sleeps, and the video may not.
     if s.play.playing { sh.every("pulse", std.time.seconds(1), .Tick) }
+    if s.signed_in && s.video.is_none() { sh.every("unattended", std.time.seconds(60), .Unattended) }
     if s.control_fd >= 0 { sh.fd(s.control_fd, .Called) }
 }
 
-fn App.load(mut s: App, feed: Feed) {
+fn App.locale(s: App) -> Locale { Locale { language: s.settings.language.clone(), country: s.settings.country.clone() } }
+
+/// Pages made of what is already known show at once; the others ask YouTube.
+fn App.load(mut s: App, feed: Feed, place: Place = Place {}) {
+    if feed != s.feed || place != s.place { s.before = .None }
     s.feed = feed
+    s.place = place.clone()
     s.turn += 1
     s.trouble = ""
     s.asking = false
-    s.loading = true
     s.videos.clear()
-    s.jobs.push(.Load { turn: s.turn, feed, query: s.query.clone(), locale: Locale { language: s.settings.language.clone(), country: s.settings.country.clone() } })
+    let known = feed is .New || feed is .Continue
+    s.loading = !known
+    if !known { s.jobs.push(.Load { turn: s.turn, feed, place: place.clone(), query: s.query.clone(), locale: s.locale() }) }
+    else if std.perf.now_ns() - s.library_ns > STALE_NS { s.refresh_library() }
+    s.arrange()
+}
+
+/// To another page, leaving a way back to this one.
+fn App.visit(mut s: App, feed: Feed, place: Place = Place {}) {
+    if feed != s.feed || place != s.place || feed is .Search {
+        s.trail.push(Step { feed: s.feed, place: s.place.clone(), query: s.shown_query.clone() })
+    }
+    s.shown_query = if feed is .Search { s.query.clone() } else { "" }
+    s.load(feed, place)
 }
 
 /// Writes down where the open video is, so it goes on from there next time.
@@ -136,28 +184,40 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
     match move msg {
         .Tick => Av.tick_drain()
         .Called => s.called = true
-        .Resized { w, h } => { s.size.w = w; s.size.h = h }
+        .Resized { w, h } => { s.size.w = w; s.size.h = h; s.want_pictures() }
         .Quit => { s.mark(); cmds.quit() }
         .Show(feed) => {
             if s.video.is_some() { s.close_video() }
-            if !(feed is .Search && s.query.trim().is_empty()) { s.load(feed) }
+            if !(feed is .Search && s.query.trim().is_empty()) { s.visit(feed) }
         }
+        .Visit(feed, place) => {
+            if s.video.is_some() { s.close_video() }
+            s.visit(feed, place)
+        }
+        .Dismiss(id) => s.dismiss(id)
+        .UndoDismiss => s.undo_dismiss()
+        .Find => cmds.focus(ui.key("root").child("browse").child("side").child("find").child("search"))
+        .Refresh => { s.refresh_library(); let feed = s.feed; let place = s.place.clone(); s.load(feed, place) }
+        .Unattended => { if std.perf.now_ns() - s.library_ns > UNATTENDED_NS { s.refresh_library() } }
+        .Subscribe(on) => s.jobs.push(.Subscribe { place: s.place.clone(), on, locale: s.locale() })
         .Query(text) => s.query = text
-        .Search(text) => { if s.video.is_some() { s.close_video() }; s.query = text; s.load(.Search) }
+        .Search(text) => { if s.video.is_some() { s.close_video() }; s.query = text; s.visit(.Search) }
         .SignIn => {
             if s.video.is_some() { s.close_video() }
             s.trouble = ""
             s.asking = true
             if s.code.is_empty() { s.jobs.push(.SignIn) } else { Av.browser(s.code_url) }
         }
-        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.videos.clear(); s.load(.Home) }
+        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.forget_library(); s.load(.Home) }
         .Open(video) => {
             if s.video.is_some() { s.close_video() }
             s.marked_at = s.marks.start_of(video)
             Av.open(video.id, s.marked_at)
             s.play = Playback { playing: true, asked_ns: std.perf.now_ns() }
             s.trouble = ""
+            s.watched.insert(video.id.clone(), std.num.max(s.progress(video), 1))
             s.video = .Some(video)
+            s.arrange()
         }
         .TogglePlay => {
             if s.play.over { s.go_to(0.0); s.play.ask(true) } else { s.play.ask(!s.play.playing) }
@@ -181,7 +241,15 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         }
         .TapAlone(at) => { if s.tap_waits && s.tapped_ns == at { s.tap_waits = false; cmds.send(.TogglePlay) } }
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
-        .Back => { if s.stage.full { s.flip() } else { s.close_video() } }
+        .Back => {
+            if s.stage.full { s.flip() }
+            else if s.video.is_some() { s.close_video() }
+            else {
+                let step = s.trail.pop() catch { _ => return }
+                if step.feed is .Search { s.query = step.query.clone(); s.shown_query = step.query.clone() }
+                s.load(step.feed, step.place)
+            }
+        }
         .SeekTo(part) => s.go_to(s.play.duration * part)
         .GoTo(t) => s.go_to(t)
         .Volume(n) => { s.volume = n; Av.volume(n) }
@@ -190,31 +258,58 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
     }
 }
 
-fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News, thumbs: std.sync.Channel<str>) needs { Av, Net, ui.WindowHost } {
+fn App.forget_library(mut s: App) {
+    s.channels.clear()
+    s.coming.clear()
+    s.history.clear()
+    s.watched = Map.new()
+    s.trail.clear()
+    s.checking = 0
+    s.reading = false
+    s.library_ns = 0
+}
+
+fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av, Net, ui.WindowHost } {
     match move item {
         .Videos { turn, videos } => {
             if turn != s.turn { return }
-            for video in videos { if !s.thumbs.contains(video.id) { let _ = thumbs.send(video.id.clone()) } }
             for video in videos { s.videos.push(video.clone()) }
             s.loading = false
+            s.arrange()
         }
         .Thumb { id, pixels } => {
             let image = ui.ImageId.none()
             let _ = r.with_window(Win.Main) { mut w =>
-                // The renderer holds 256 images, so the oldest makes room.
-                if s.thumbs.len() >= 240 {
-                    let oldest = s.thumbs.keys_view()[0].clone()
-                    if s.thumbs.shift_remove(oldest) is .Some(old) { w.release_image(old) }
+                // The renderer holds 256 images: up to 70 channels, and of the videos the oldest makes room.
+                if id.starts_with("https://") {
+                    if s.faces.len() < 70 { image = w.upload_image(pixels, FACE.to_u64(), FACE.to_u64()) }
+                } else {
+                    if s.thumbs.len() >= 180 {
+                        let oldest = s.thumbs.keys_view()[0].clone()
+                        if s.thumbs.shift_remove(oldest) is .Some(old) { w.release_image(old) }
+                        s.asked.remove(oldest)
+                    }
+                    image = w.upload_image(pixels, THUMB_W.to_u64(), THUMB_H.to_u64())
                 }
-                image = w.upload_image(pixels, THUMB_W.to_u64(), THUMB_H.to_u64())
             }
-            if !image.is_none() { s.thumbs.insert(move id, image) }
+            if !image.is_none() { if id.starts_with("https://") { s.faces.insert(move id, image) } else { s.thumbs.insert(move id, image) } }
+        }
+        // Signed out in the meantime, nobody is waiting for these.
+        .Library { library } => if s.reading { s.hear_library(move library) }
+        .Uploads { id, name, avatar, videos } => s.hear_uploads(id, name, avatar, videos)
+        .Subscribed { place, on } => s.hear_subscribed(place, on)
+        .NoLibrary { trouble } => {
+            s.reading = false
+            s.library_ns = 0
+            if trouble is .SignedOut { s.signed_in = false }
+            if s.channels.is_empty() && (s.feed is .New || s.feed is .Continue) { s.trouble = trouble.text() }
         }
         .Code { shown, url } => { s.code = shown; s.code_url = url.clone(); Av.browser(url) }
         .SignedIn { saved } => {
             s.code = ""
             s.signed_in = true
-            s.load(.Home)
+            s.refresh_library()
+            s.load(s.settings.start)
             if Net.keep(account_path(s.home), std.bytes.of_str(std.json.encode(saved))) == 0 {
                 s.trouble = "Signed in, but the account can't be saved, so reel will ask again next time."
             }
@@ -289,11 +384,17 @@ fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) 
     r.invalidate_all()
 }
 
-fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in }
     s.marks = load_marks(s.home)
     s.apply(load_settings())
-    if signed_in { s.load(s.settings.start) }
+    if signed_in {
+        let known = load_library(s.home)
+        s.channels = known.channels.clone()
+        s.remember(known.history)
+        s.refresh_library()
+        s.load(s.settings.start)
+    }
     let bare = false
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
@@ -301,12 +402,19 @@ fn window(jobs: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.
         s.now = r.now_ns()
         if !bare { bare = Av.undecorate() == 1 }
         if s.marked { s.marked = false; let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks))) }
-        if s.forget { s.forget = false; std.sys.Fs.remove(account_path(s.home)) catch { std.sys.IoError { .. } => {} } }
-        while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item, thumbs) }
+        if s.forget {
+            s.forget = false
+            s.keep_library = false
+            for path in [account_path(s.home), library_path(s.home)] { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
+        }
+        if s.keep_library { s.keep_library = false; let _ = Net.keep(library_path(s.home), std.bytes.of_str(std.json.encode(Library { channels: s.channels.clone(), history: s.history.clone() }))) }
+        while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item) }
         if s.video.is_some() { s.follow(); r.invalidate(.Main) }
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
         if s.stage.covering(s.now) { r.invalidate_all() }
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
+        for job in std.mem.take(mut s.quiet) { let _ = quiet.send(job.clone()) }
+        for id in std.mem.take(mut s.wanted) { let _ = thumbs.send(id.clone()) }
         // The page draws the video by itself. The display's clock is only for reel's own motion.
         Av.tick_run(if s.stage.grow.is_active(s.now) { 1 } else { 0 })
     }
@@ -328,6 +436,7 @@ pub fn main() -> u8 {
         let listener = std.sys.Unix.listen(socket_path(), 8) catch { std.sys.IoError { .. } => return 1 }
         let account = saved_account(std.sys.Env.var("HOME") ?? "")
         let jobs = std.sync.Channel.new<Job>(0)
+        let quiet = std.sync.Channel.new<Job>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
         let signed_in = account.is_some()
@@ -339,8 +448,13 @@ pub fn main() -> u8 {
             let d = fork { work_thumbs(thumbs, news) }
             let e = fork { work_thumbs(thumbs, news) }
             let f = fork { work_thumbs(thumbs, news) }
-            window(jobs, thumbs, news, signed_in, listener)
+            let g = fork { work(quiet, news, session) }
+            let h = fork { work(quiet, news, session) }
+            let i = fork { work(quiet, news, session) }
+            let j = fork { work(quiet, news, session) }
+            window(jobs, quiet, thumbs, news, signed_in, listener)
             jobs.close()
+            quiet.close()
             thumbs.close()
             std.tasks.Task.cancel(move a)
             std.tasks.Task.cancel(move b)
@@ -348,10 +462,15 @@ pub fn main() -> u8 {
             std.tasks.Task.cancel(move d)
             std.tasks.Task.cancel(move e)
             std.tasks.Task.cancel(move f)
+            std.tasks.Task.cancel(move g)
+            std.tasks.Task.cancel(move h)
+            std.tasks.Task.cancel(move i)
+            std.tasks.Task.cancel(move j)
         }
         std.sys.Net.close_quiet(move listener)
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
         std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move quiet)
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)
         let _ = std.sync.Mutex.into_inner(move session)

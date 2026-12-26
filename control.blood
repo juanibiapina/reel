@@ -7,13 +7,17 @@ reel controls the reel app, and opens it when it isn't running.
 
   reel open URL|ID          play a video
   reel search WORDS...      show what a search finds
-  reel show PAGE            home, subscriptions or history
+  reel show PAGE            new, home, continue, history, later, liked or playlists
+  reel channels             your channels, one a line: how many new videos, id, name
+  reel channel NAME|ID      show a channel
+  reel subscribe [on|off]   to the channel on the page
   reel list                 the videos on the page, one a line: id, length, channel, title
   reel play | pause | toggle
   reel seek +30 | -30 | 1:23
   reel full [on|off]        full screen
   reel volume 0-100         until the app quits; the settings file holds the lasting one
-  reel back                 leave full screen, then the video
+  reel seen NAME|all        take a channel, or all of them, off New until its next video
+  reel back                 leave full screen, then the video, then the page
   reel status [--json]
   reel signin | signout
   reel settings             the settings in effect, and what is wrong with the file
@@ -44,13 +48,15 @@ struct Status {
 
 fn status_of(s: App) -> Status {
     let v = s.video.clone() ?? Video { id: "" }
+    let count: u64 = 0
+    for x in s.sections { count += x.videos.len() }
     Status {
         state: if s.video.is_none() { if s.loading { "loading" } else { "browsing" } }
             else if !s.trouble.is_empty() { "failed" }
             else if !s.play.seen { "loading" }
             else if s.play.playing { "playing" } else { "paused" }
         page: s.feed.name()
-        videos: s.videos.len()
+        videos: count
         id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
         time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
         full: s.stage.full, volume: s.volume, frames: s.play.frames, lines: s.play.lines
@@ -64,6 +70,15 @@ fn Status.text(t: Status) -> str {
         else { "${t.state} · ${clock(t.time.to_f64())} of ${clock(t.duration.to_f64())}${if t.full { " · full screen" } else { "" }}${if t.title.is_empty() { "" } else { "\n${joined(t.title, t.channel)}" }}\nhttps://youtu.be/${t.id}" }
     let more = if !t.code.is_empty() { "\nenter ${t.code} at https://www.google.com/device" } else if !t.trouble.is_empty() { "\n${t.trouble}" } else { "" }
     "${what}\n${who}${more}\n"
+}
+
+/// A channel by its id, its name, or part of its name.
+fn channel_named(s: App, name: str) -> Option<Place> {
+    if name.is_empty() { return .None }
+    for c in s.channels { if c.id == name || std.text.eq_ignore_ascii_case(c.name, name) { return .Some(Place { id: c.id.clone(), title: c.name.clone() }) } }
+    let part = std.text.lower(name)
+    for c in s.channels { if std.text.lower(c.name).contains(part) { return .Some(Place { id: c.id.clone(), title: c.name.clone() }) } }
+    if name.starts_with("UC") && name.len() == 24 { .Some(Place { id: name.clone() }) } else { .None }
 }
 
 /// The video id in a link, or the id itself.
@@ -109,10 +124,22 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "status" => .Say(if rest == "--json" { "${std.json.encode(status_of(s))}\n" } else { status_of(s).text() })
         "open" => match video_id(rest) { .Some(id) => .Do(.Open(Video { id })), .None => .No("That isn't a YouTube link or video id.") }
         "search" => if rest.trim().is_empty() { .No("Search for what?") } else { .Do(.Search(rest)) }
-        "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => .No("Show home, subscriptions or history.") }
+        "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => .No("Show ${PAGE_NAMES}.") }
+        "channels" => {
+            let out = ""
+            for c in s.channels { out.push("${s.fresh(c)}\t${c.id}\t${c.name}\n") }
+            .Say(out)
+        }
+        "channel" => match channel_named(s, rest.trim()) { .Some(place) => .Do(.Visit(.Channel, place)), .None => .No("None of your channels is called that. reel channels lists them.") }
+        "subscribe" => {
+            let on = find_channel(s.channels, s.place.id) is .Some(c) && c.subscribed
+            if !(s.feed is .Channel) { .No("Show a channel first, with reel channel.") }
+            else if (rest == "on" && on) || (rest == "off" && !on) { .Say("") }
+            else if rest.is_empty() || rest == "on" { .Do(.Subscribe(true)) } else if rest == "off" { .Do(.Subscribe(false)) } else { .No("Subscribe is on or off.") }
+        }
         "list" => {
             let out = ""
-            for v in s.videos { out.push("${v.id}\t${v.length}\t${v.channel}\t${v.title}\n") }
+            for x in s.sections { for v in x.videos { out.push("${v.id}\t${v.length}\t${v.channel}\t${v.title}\n") } }
             .Say(out)
         }
         "play" => if !watching { idle } else if s.play.playing { .Say("") } else { .Do(.TogglePlay) }
@@ -125,7 +152,8 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             let n = std.num.parse_u64(rest) catch { _ => 101 }
             if n > 100 { .No("Volume goes from 0 to 100.") } else { .Do(.Volume(n)) }
         }
-        "back" => if watching { .Do(.Back) } else { idle }
+        "seen" => if rest == "all" { .Do(.Dismiss("")) } else { match channel_named(s, rest.trim()) { .Some(place) => .Do(.Dismiss(place.id.clone())), .None => .No("Say which channel, or all. reel channels lists them.") } }
+        "back" => if watching || !s.trail.is_empty() { .Do(.Back) } else { .No("There is nothing to go back to.") }
         "signin" => .Do(.SignIn)
         "signout" => .Do(.SignOut)
         "reload" => .Do(.Reload)
