@@ -112,8 +112,16 @@
     if (sized !== size) { sized = size; window.dispatchEvent(new Event('resize')); }
     v.disablePictureInPicture = true;
     if (p.getAvailableQualityLevels && p.setPlaybackQualityRange) {
-      const q = p.getAvailableQualityLevels().find((x) => lines[x] && (!reel.most || lines[x] <= reel.most));
-      if (q && q !== best) { best = q; p.setPlaybackQualityRange(q, q); }
+      const has = p.getAvailableQualityLevels().filter((x) => lines[x]);
+      const q = has.find((x) => !reel.most || lines[x] <= reel.most) || has[has.length - 1];
+      // One quality is there from the first picture, but asking for one means a new stream, and a stop in
+      // the sound. So that is only for the start. From then on it is a range, which the player moves to in
+      // the stream it has, once it has played what is loaded. It ignores a range until it is back on auto.
+      if (q && q !== best) {
+        if (!best) p.setPlaybackQualityRange(q, q);
+        else { p.setPlaybackQualityRange('auto', 'auto'); p.setPlaybackQualityRange(has[Math.min(has.indexOf(q) + 1, has.length - 1)], q); }
+        best = q;
+      }
     }
     // YouTube keeps this choice per browser and not in the account, so for reel the settings file has it.
     if (document.documentElement.classList.contains('reel-captions') !== reel.captions) reel.caption(reel.captions);

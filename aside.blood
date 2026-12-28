@@ -6,6 +6,9 @@ const PLAYER_LINE: f32 = 3.0
 const PLAYER_PAD: f32 = 10.0
 /// The room for the picture at the left end.
 const PLAYER_PICTURE: f32 = 96.0
+/// The tallest picture to stream for it. It needs only 108 lines, but back in the window this is what shows
+/// until the better picture arrives.
+const PLAYER_LINES: u64 = 480
 
 /// The picture's place in the bar.
 fn player_picture(s: App) -> Rect {

@@ -74,6 +74,9 @@ struct App {
     video: Option<Video> = .None
     /// The video plays on in the player bar, under the pages.
     aside: bool = false
+    /// Since when, and the tallest picture the page was last told to stream.
+    aside_ns: u64 = 0
+    most: u64 = 0
     /// Why the open video won't play.
     refusal: str = ""
     stage: Stage = Stage {}
@@ -173,7 +176,17 @@ fn App.watching(s: App) -> bool { s.video.is_some() && !s.aside }
 /// Makes way for a page. The video plays on in the player bar.
 fn App.step_aside(mut s: App) needs { Av } {
     if s.stage.full { s.flip() }
+    if s.video.is_some() && !s.aside { s.aside_ns = std.perf.now_ns() }
     s.aside = s.video.is_some()
+}
+
+/// The bar's picture is tiny, so there the page streams a small one. Back in the window the best is asked for
+/// at once, but takes half a minute or so to show, which a short look at the lists isn't worth.
+fn App.fit_stream(mut s: App) needs { Av } {
+    let limit = s.settings.max_height
+    let small = s.aside && std.perf.now_ns() - s.aside_ns >= 5_000_000_000
+    let most = if small && (limit == 0 || limit > PLAYER_LINES) { PLAYER_LINES } else { limit }
+    if most != s.most { s.most = most; Av.max_lines(most) }
 }
 
 fn App.close_video(mut s: App) needs { Av } {
@@ -204,10 +217,10 @@ fn App.flip(mut s: App) needs { Av } { s.stage.toggle(s.now, s.settings.full_ope
 fn App.apply(mut s: App, move settings: Settings) needs { Av } {
     s.volume = settings.volume
     Av.volume(s.volume)
-    Av.max_lines(settings.max_height)
     Av.captions(if settings.captions { 1 } else { 0 })
     s.trouble = if settings.problems.is_empty() { "" } else { "settings.toml: ${std.text.join(settings.problems, "; ")}" }
     s.settings = settings
+    s.fit_stream()
 }
 
 fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
@@ -284,6 +297,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.beside = Beside { open, tab, slide: ui.motion.Track.rest(if open { 1.0 } else { 0.0 }) }
             s.jobs.push(.Details { video: video.id.clone(), locale: s.locale() })
             s.marked_at = s.marks.start_of(video)
+            s.fit_stream()
             Av.open(video.id, s.marked_at)
             s.play = Playback { playing: true, asked_ns: std.perf.now_ns() }
             s.watched.insert(video.id.clone(), std.num.max(s.progress(video), 1))
@@ -454,6 +468,7 @@ fn App.follow(mut s: App) needs { Av } {
     if (s.play.seen && (s.play.time - s.marked_at).abs() >= 20.0) || (s.play.over && !before.over) || (before.playing && !s.play.playing) { s.mark() }
 
     if s.beside.posting { s.hear_posted(Av.posted()) }
+    s.fit_stream()
 
     let covering = s.stage.covering(s.now)
     let at = if covering { s.stage.picture(picture_rect(s), s.play.aspect, s.stage.grow.sample(s.now).x) } else { picture_rect(s) }
@@ -638,6 +653,21 @@ test "a video plays on under the pages until it is stopped" {
         let _ = told(mut s, .Back)
         after(mut s, s.size.w - 30.0, bar, .Space)
         assert s.video.is_none() && !s.aside
+    }
+}
+
+test "the bar streams a small picture, and the window the best again" {
+    provide { Av } {
+        let s = open_app()
+        let _ = told(mut s, .Show(.History))
+        s.fit_stream()
+        assert s.most == 0
+        s.aside_ns = std.perf.now_ns() - 6_000_000_000
+        s.fit_stream()
+        assert s.most == PLAYER_LINES
+        // Another video from the lists has the window from the start.
+        let _ = told(mut s, .Open(Video { id: "e4TFD2PfVPw" }))
+        assert s.most == 0
     }
 }
 
