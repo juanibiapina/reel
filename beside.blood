@@ -355,17 +355,17 @@ fn link_line(mut v: ui.View<Msg>, at: u64, time: str, text: str, here: bool, w: 
     }
 }
 
-/// The chapter playing now.
-fn chapter_at(chapters: Vec<Chapter>, t: f64) -> u64 {
-    let at: u64 = 0
-    for i in 0..chapters.len() { if chapters[i].at <= t + 0.5 { at = i } }
-    at
+/// The chapter `t` is in. The first may start later than the video.
+fn chapter_at(chapters: Vec<Chapter>, t: f64) -> Option<u64> {
+    let found = Option<u64>.None
+    for i in 0..chapters.len() { if chapters[i].at <= t + 0.5 { found = .Some(i) } }
+    found
 }
 
 fn chapter_list(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
     let now = chapter_at(d.chapters, s.play.time)
     v.col("chapters", ui.Box { gap: 1.0 }) { mut v =>
-        for i in 0..d.chapters.len() { link_line(mut v, i, clock(d.chapters[i].at), d.chapters[i].title, i == now, w, .GoTo(d.chapters[i].at)) }
+        for i in 0..d.chapters.len() { link_line(mut v, i, clock(d.chapters[i].at), d.chapters[i].title, now == .Some(i), w, .GoTo(d.chapters[i].at)) }
     }
 }
 

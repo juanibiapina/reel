@@ -12,6 +12,8 @@ enum Msg {
     /// A playlist into the side, or out of it.
     Pin(Place, bool)
     TogglePlay, ToggleFull, Tap, TapAlone(u64), Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
+    /// The pointer over the bar's line, as a part of the video, or gone from it.
+    Peek(Option<f64>)
     // The panel beside the video
     Panel, Tab(Tab), Rate(Rating), CopyLink, Follow(str), Shelves, SaveTo(str)
     Newest(bool), MoreComments, LikeComment(str), Unfold(str), Draft(str), Post, LeaveField
@@ -86,6 +88,8 @@ struct App {
     refusal: str = ""
     stage: Stage = Stage {}
     beside: Beside = Beside {}
+    /// Where on the bar's line the pointer is.
+    peek: Option<f64> = .None
     tapped_ns: u64 = 0
     tap_waits: bool = false
     play: Playback = Playback {}
@@ -188,6 +192,7 @@ fn App.step_aside(mut s: App) needs { Av } {
     if s.stage.full { s.flip() }
     if s.video.is_some() && !s.aside { s.aside_ns = std.perf.now_ns() }
     s.aside = s.video.is_some()
+    s.peek = .None
 }
 
 /// The bar's picture is tiny, so there the page streams a small one. Back in the window the best is asked for
@@ -353,7 +358,8 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
                 s.show_step(step)
             }
         }
-        .SeekTo(part) => s.go_to(s.play.duration * part)
+        .SeekTo(part) => { if s.peek.is_some() { s.peek = .Some(part) }; s.go_to(s.play.duration * part) }
+        .Peek(part) => s.peek = part
         .GoTo(t) => s.go_to(t)
         .Volume(n) => { s.volume = n; Av.volume(n) }
         .Reload => {} // the window loop reads the file

@@ -18,6 +18,7 @@ reel controls the reel app, and opens it when it isn't running.
   reel full [on|off]        full screen
   reel panel [on|off]       the details and comments beside the video
   reel like [on|off]        the video
+  reel chapters             of the video, one a line: time, title
   reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
   reel seen NAME|all        take a channel, or all of them, off New until its next video
@@ -171,6 +172,11 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             if !s.signed_in { .No("Sign in first, with reel signin.") }
             else if (rest == "off") != liked { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Rate(.Like)) } else { .No("Like is on or off.") }
+        }
+        "chapters" => {
+            let out = ""
+            if s.beside.details is .Some(d) { for c in d.chapters { out.push("${clock(c.at)}\t${c.title}\n") } }
+            .Say(out)
         }
         "comments" => {
             let out = ""

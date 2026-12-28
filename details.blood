@@ -102,6 +102,7 @@ fn read_details(id: str, answer: [u8]) -> Details fails { std.json.Bad } {
         }
     }
     d.about = words(std.json.Cursor.new(part(all, "expandableVideoDescriptionBodyRenderer")?), "descriptionBodyText")?
+    if d.chapters.is_empty() { d.chapters = chapters_in(d.about) }
     if dig(all, "engagementPanels")? is .Some(panels) {
         while panels.next_elem()? is .Some(p) {
             if text_at(p, "engagementPanelSectionListRenderer.panelIdentifier")? != "comment-item-section" { continue }
@@ -233,6 +234,45 @@ fn moments(text: str) -> Vec<str> {
     out
 }
 
+/// The chapters somebody listed in a description, one a line with its time before or after the title. YouTube
+/// makes none of a list that starts later than 0:00 or is short.
+fn chapters_in(about: str) -> Vec<Chapter> {
+    let out: Vec<Chapter> = []
+    for line in about.lines() {
+        let times = moments(line)
+        if times.is_empty() { continue }
+        let from = line.find(times[0]) ?? 0
+        let before = bare(line[0..from])
+        let after = bare(line[from + times[0].len()..line.len()])
+        // "0:00 - 1:30 Title" names the end as well.
+        if times.len() > 1 && after.starts_with(times[1]) { after = bare(after[times[1].len()..after.len()]) }
+        // A time in the middle of a sentence is no chapter.
+        if before.is_empty() == after.is_empty() { continue }
+        let at = seek_target(times[0], 0.0) ?? 0.0
+        if !out.is_empty() && at <= out[out.len() - 1].at { if out.len() > 1 { break }; out.clear() }
+        out.push(Chapter { title: if after.is_empty() { before } else { after }, at })
+    }
+    if out.len() > 1 { out } else { [] }
+}
+
+/// A title without what people put between it and its time.
+fn bare(text: str) -> str {
+    let t = text.trim().clone()
+    loop () {
+        let was = t.len()
+        for mark in ["-", "–", "—", ":", "|", "•", "►", "▶", "⌨️"] {
+            if t.starts_with(mark) { t = t[mark.len()..t.len()].trim().clone() }
+            if t.ends_with(mark) { t = t[0..t.len() - mark.len()].trim().clone() }
+        }
+        // The brackets the time was in.
+        if t.starts_with(")") || t.starts_with("]") { t = t[1..t.len()].trim().clone() }
+        if t.ends_with("(") || t.ends_with("[") { t = t[0..t.len() - 1].trim().clone() }
+        if t.len() == was { break }
+        continue()
+    }
+    t
+}
+
 /// The first web address in a line.
 fn link_in(line: str) -> Option<str> {
     let from = line.find("http") catch { _ => return .None }
@@ -250,6 +290,12 @@ test "the messages are the ones YouTube's website sends" {
 test "times and links are found in a text" {
     assert moments("at 1:05 and 1:02:03, 1:05 again, not 10:5 or 123:45 or 16:9") == ["1:05", "1:02:03"]
     assert link_in("► https://youtu.be/x more") == .Some("https://youtu.be/x") && link_in("no link, only http") == .None
+}
+
+test "chapters are read from a description, and not from its sentences" {
+    let listed = chapters_in("Live in Paris\n00:15 Enter\n(3:15) - Myenemy (live)\nBemyself — 6:45\n1:02:03 - 1:05:00 | Tieduprightnow\n\nSee 1:10 for more, it is good\n0:20 Again")
+    assert [c.title.clone() for c in listed] == ["Enter", "Myenemy (live)", "Bemyself", "Tieduprightnow"] && listed[0].at == 15.0 && listed[3].at == 3723.0
+    assert chapters_in("Starts at 20:00\nno others").is_empty() && chapters_in("").is_empty()
 }
 
 test "a comment is read with its answers' address, and the one answered is left out" {

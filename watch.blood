@@ -54,17 +54,69 @@ fn icon_button(mut v: ui.View<Msg>, key: str, label: str, symbol: str, move msg:
     }
 }
 
+const LABEL_SIZE: f32 = 11.0
+/// A label cut shorter than this says nothing.
+const LABEL_LEAST: f32 = 64.0
+
+fn label_width(mut v: ui.View<Msg>, says: str) -> f32 { v.measure_text(says, ui.Font.sized(LABEL_SIZE, ui.FACE_MEDIUM)) + 2.0 }
+
+fn label(mut v: ui.View<Msg>, i: u64, says: str, x: f32, alpha: f32) {
+    v.stack_at("label", i, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 30.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.decorative()
+        v.text_box("says", says, .Hug, .Hug, text_style(mut v, LABEL_SIZE, ui.FACE_MEDIUM, alpha))
+    }
+}
+
+/// Under the line, the chapters with their times: the one playing always, and the others that have room. With the
+/// pointer on the line, only the place it would go to.
+fn labels(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, peek: Option<f64>, width: f32) {
+    if p.duration <= 0.0 { return }
+    if peek is .Some(part) {
+        let t = p.duration * part
+        let title = if chapter_at(chapters, t) is .Some(i) { " ${chapters[i].title}" } else { "" }
+        let says = fitted(mut v, "${clock(t)}${title}", LABEL_SIZE, ui.FACE_MEDIUM, width)
+        let w = label_width(mut v, says)
+        label(mut v, chapters.len(), says, (width * part.to_f32() - w * 0.5).min(width - w).max(0.0), 0.95)
+        return
+    }
+    let now = chapter_at(chapters, p.time)
+    let taken = Rect {}
+    if now is .Some(i) {
+        let says = fitted(mut v, "${clock(chapters[i].at)} ${chapters[i].title}", LABEL_SIZE, ui.FACE_MEDIUM, width * 0.5)
+        let w = label_width(mut v, says)
+        taken = Rect { x: (width * (chapters[i].at / p.duration).to_f32()).min(width - w).max(0.0), w: w + 10.0 }
+        label(mut v, i, says, taken.x, 0.95)
+    }
+    for i in 0..chapters.len() {
+        if now == .Some(i) || chapters[i].at >= p.duration { continue }
+        let x = width * (chapters[i].at / p.duration).to_f32()
+        let end = if i + 1 < chapters.len() { width * (chapters[i + 1].at / p.duration).to_f32().min(1.0) } else { width }
+        // What the one playing covers of this one's place.
+        if x < taken.x + taken.w && x >= taken.x { x = taken.x + taken.w }
+        if x < taken.x && end > taken.x { end = taken.x }
+        if end - x < LABEL_LEAST { continue }
+        label(mut v, i, fitted(mut v, "${clock(chapters[i].at)} ${chapters[i].title}", LABEL_SIZE, ui.FACE_MEDIUM, end - x - 10.0), x, 0.5)
+    }
+}
+
 /// Click or drag anywhere on the line to go there.
-fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, width: f32) {
+fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, peek: Option<f64>, width: f32) {
     let done = if p.duration > 0.0 { (p.time / p.duration).to_f32().min(1.0) } else { 0.0 }
     let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
     let track = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0.18)), clip_children: true })
     let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0.92)) })
-    v.stack("scrub", ui.Box { w: .Fixed(width), h: .Fixed(20.0) }) { mut v =>
+    v.stack("scrub", ui.Box { w: .Fixed(width), h: .Fixed(BAR) }) { mut v =>
         v.button_box("action", "Position", .Fill, .Fill, hit, .Seek(10.0))
         v.on_drag { ev =>
             if ev.kind is .Cancel || ev.rect.w <= 0.0 { .None } else {
                 .Some(.SeekTo(((ev.x - ev.rect.x) / ev.rect.w).max(0.0).min(1.0).to_f64()))
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Move if e.rect.w > 0.0 => .Send(.Peek(.Some((e.x / e.rect.w).max(0.0).min(1.0).to_f64())))
+                .Leave => .Send(.Peek(.None))
+                _ => .Pass
             }
         }
         v.row("line", ui.Box { h: .Fill, align: .Center }) { mut v =>
@@ -76,11 +128,12 @@ fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, width: f32
         // A gap where each chapter starts.
         for i in 0..chapters.len() {
             if chapters[i].at <= 0.0 || p.duration <= 0.0 { continue }
-            v.col_ix(i, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: width * (chapters[i].at / p.duration).to_f32().min(1.0) - 1.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.col_at("gap", i, ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: width * (chapters[i].at / p.duration).to_f32().min(1.0) - 1.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
                 v.decorative()
                 v.rect("gap", ui.Box { w: .Fixed(2.0), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) }) })
             }
         }
+        labels(mut v, p, chapters, peek, width)
     }
 }
 
@@ -94,7 +147,7 @@ fn bar(mut v: ui.View<Msg>, s: App) {
             let on = s.play.playing
             icon_button(mut v, "play", if on { "Pause" } else { "Play" }, if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
             v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
-            scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
+            scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, s.peek, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
             icon_button(mut v, "panel", if s.beside.open { "Hide details and comments" } else { "Details and comments" }, if s.beside.open { "sidebar.trailing" } else { "text.bubble" }, .Panel)
             icon_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .ToggleFull)
@@ -119,6 +172,26 @@ fn watch(mut v: ui.View<Msg>, s: App) {
     }
     panel(mut v, s)
     bar(mut v, s)
+}
+
+test "pointing at the bar shows the place there, and a click goes to it" {
+    provide { Av } {
+        let s = open_app()
+        s.beside.details = .Some(Details { id: "dQw4w9WgXcQ", chapters: [Chapter { title: "One", at: 15.0 }, Chapter { title: "Two", at: 200.0 }] })
+        let w = ui.Scene.open<Msg>(512, s.size.w, s.size.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+        let y = s.size.h - BAR * 0.5
+        // The middle of the line.
+        for ev in [ui.Input.Move { x: 560.0, y }, ui.Input.Down { x: 560.0, y }, ui.Input.Up { x: 560.0, y }] {
+            w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+            assert s.peek is .Some(part) && (part - 0.5).abs() < 0.01
+        }
+        assert (s.play.time - 300.0).abs() < 5.0
+        w.input_with(mut s, .Move { x: 560.0, y: 200.0 }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        assert s.peek.is_none()
+        assert chapter_at([Chapter { title: "One", at: 15.0 }], 3.0).is_none()
+    }
 }
 
 test "times read like a clock" {
