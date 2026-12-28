@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
 # Build Reel.app into build/. With --install, put it in ~/Applications and `reel` on the PATH,
-# and restart it if it was open.
+# and restart it if it was open. With --test, start a silent copy beside it, with data of its own in
+# build/test; HOME=build/test build/ReelTest.app/Contents/MacOS/reel COMMAND controls that one.
 set -euo pipefail
 cd "$(dirname "$0")"
 app=build/Reel.app
+id=com.juanibiapina.reel
+if [ "${1:-}" = --test ]; then
+  app=build/ReelTest.app
+  id=com.juanibiapina.reeltest
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 blood build reel.main -o "$app/Contents/MacOS/reel" >/dev/null
 cp mac/Info.plist "$app/Contents/Info.plist"
+plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
 
 # macOS ties permissions to a signature, so sign with the certificate Juan's other apps use
 # (dotfiles, nix/modules/install-signed-app.sh) when it is there.
 keychain="$HOME/Library/Keychains/login.keychain-db"
 identity=$({ security find-certificate -c "Pi Launcher" -Z "$keychain" 2>/dev/null || true; } |
   awk '/^SHA-1 hash:/ { print $3; exit }')
-codesign --force --sign "${identity:--}" --identifier com.juanibiapina.reel "$app" 2>/dev/null
+codesign --force --sign "${identity:--}" --identifier "$id" "$app" 2>/dev/null
+
+if [ "${1:-}" = --test ]; then
+  data="$PWD/build/test"
+  mkdir -p "$data/Library/Caches" "$data/Library/Application Support/reel"
+  HOME="$data" "$app/Contents/MacOS/reel" quit 2>/dev/null || true
+  open -g -n --env HOME="$data" --env XDG_CONFIG_HOME="$data/.config" --env REEL_SILENT=1 "$app"
+  echo "$app"
+  exit
+fi
 
 if [ "${1:-}" != --install ]; then
   echo "$app"

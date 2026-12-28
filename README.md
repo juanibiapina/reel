@@ -51,6 +51,7 @@ Needs Blood 0.0.19 and the Xcode Command Line Tools.
 blood test
 ./app.sh              # build/Reel.app
 ./app.sh --install    # ~/Applications/Reel.app, and reel in ~/.local/bin
+./app.sh --test       # a silent copy beside it, signed out, with its data in build/test
 reel --preview /tmp 'some words'   # the screens as PNGs, from a real search and your account
 reel --save history answer.json    # YouTube's answer for a page of your account
 reel --parse answer.json           # the videos in a saved answer

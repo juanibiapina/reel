@@ -35,6 +35,13 @@
   }
 
   const start = window.__reelStart || { volume: 100, most: 0 };
+  // The copy that ./app.sh --test starts. macOS gives the media keys to the last player that could be
+  // heard, so this one is muted from before it plays.
+  if (start.silent) {
+    const media = HTMLMediaElement.prototype, mute = Object.getOwnPropertyDescriptor(media, 'muted').set, play = media.play;
+    Object.defineProperty(media, 'muted', { configurable: true, get: () => true, set() { mute.call(this, true); } });
+    media.play = function () { mute.call(this, true); return play.call(this); };
+  }
   const reel = window.__reel = {
     volume: start.volume, most: start.most, want: true, captions: !!start.captions,
     caption(on) { reel.captions = on; document.documentElement.classList.toggle('reel-captions', on); },
@@ -117,7 +124,9 @@
     // A last resort for an advertisement that got through: go to its end.
     const ad = p.classList.contains('ad-showing');
     if (ad && isFinite(v.duration) && v.duration > 0) { skipped++; v.muted = true; v.currentTime = v.duration; document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button')?.click(); }
-    if (!ad && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
+    // Signed out, YouTube asks about cookies, and plays nothing until it is answered.
+    if (start.silent) { document.querySelector('ytd-consent-bump-v2-lightbox button[aria-label^="Reject"]')?.click(); }
+    else if (!ad && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
     const r = p.getPlayerResponse ? p.getPlayerResponse() : null, s = (r && r.playabilityStatus) || {};
     // "Video paused. Continue watching?"
     const ask = document.querySelector('yt-confirm-dialog-renderer #confirm-button button, yt-confirm-dialog-renderer #confirm-button');
