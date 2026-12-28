@@ -162,7 +162,7 @@ fn App.send_comment(mut s: App) needs { Av } {
 fn App.hear_posted(mut s: App, how: u64) {
     if how == 0 || !s.beside.posting { return }
     s.beside.posting = false
-    if how == 3 { s.beside.note = "To comment, sign in to YouTube's own page: run reel --web-signin."; return }
+    if how == 3 { s.beside.note = "YouTube wants you to sign in again before you comment. Run reel signin."; return }
     if how != 1 { s.beside.note = "YouTube didn't accept the comment."; return }
     let mine = Comment { id: "", author: "You", age: "now", text: s.beside.draft.trim().clone() }
     let all: Vec<Comment> = []

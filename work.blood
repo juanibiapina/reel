@@ -19,8 +19,6 @@ enum Job {
     LikeComment { video: str, comment: str, on: bool, locale: Locale }
     Shelves { video: str, locale: Locale }
     Shelve { video: str, shelf: str, on: bool, locale: Locale }
-    SignIn
-    SignOut
 }
 
 enum News {
@@ -40,8 +38,6 @@ enum News {
     NotDone { video: str, trouble: Trouble, then: Option<Job>, comment: str }
     /// The channels couldn't be read. The page in view is not to blame.
     NoLibrary { trouble: Trouble }
-    Code { shown: str, url: str }
-    SignedIn { saved: Saved }
     Failed { trouble: Trouble }
 }
 
@@ -50,72 +46,55 @@ fn tell(news: std.sync.Channel<News>, move item: News) needs { Net } {
     Net.wake()
 }
 
-fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.tasks.Tasks } {
+fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { Net, std.tasks.Tasks } {
     loop {
         let job = jobs.recv() catch { _ => break }
-        run_job(move job, jobs, news, session) catch { t => tell(news, .Failed { trouble: t }) }
+        run_job(move job, jobs, news) catch { t => tell(news, .Failed { trouble: t }) }
     }
 }
 
-fn token_of(session: std.sync.Mutex<Session>) -> str needs { Net } fails { Trouble } {
-    let got = session.with { mut s => try s.token() }
-    got?
-}
-
-fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, session: std.sync.Mutex<Session>) needs { Net, std.tasks.Tasks } fails { Trouble } {
+fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { Net, std.tasks.Tasks } fails { Trouble } {
     match move job {
         .Library { locale } => {
-            let library = try { fetch_library(token_of(session)?, locale)? } catch { t => { tell(news, .NoLibrary { trouble: t }); return } }
+            let library = try { fetch_library(locale)? } catch { t => { tell(news, .NoLibrary { trouble: t }); return } }
             tell(news, .Library { library: move library })
         }
         // One channel that doesn't answer keeps what was known of it.
         .Uploads { id, faceless, locale } => {
-            let (name, videos) = try { fetch_uploads(id, token_of(session)?, locale)? } catch { _ => ("", Vec.new<Video>()) }
-            let avatar = if faceless { try { fetch_avatar(videos, token_of(session)?, locale)? } catch { _ => "" } } else { "" }
+            let (name, videos) = try { fetch_uploads(id, locale)? } catch { _ => ("", Vec.new<Video>()) }
+            let avatar = if faceless { try { fetch_avatar(videos, locale)? } catch { _ => "" } } else { "" }
             tell(news, .Uploads { id, name, avatar, videos })
         }
         .Row { id, locale } => {
-            let videos = try { Option<Vec<Video>>.Some(fetch_row(id, token_of(session)?, locale)?) } catch { _ => Option<Vec<Video>>.None }
+            let videos = try { Option<Vec<Video>>.Some(fetch_row(id, locale)?) } catch { _ => Option<Vec<Video>>.None }
             tell(news, .Row { id, videos })
         }
         .Subscribe { place, on, locale } => {
-            set_subscribed(place.id, on, token_of(session)?, locale)?
+            set_subscribed(place.id, on, locale)?
             tell(news, .Subscribed { place, on })
         }
         .Details { video, locale } => {
-            let details = try { fetch_details(video, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
+            let details = try { fetch_details(video, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
             tell(news, .Details { details: move details })
         }
         .Comments { video, at, parent, locale } => {
-            let (found, more) = try { fetch_comments(at, parent, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
+            let (found, more) = try { fetch_comments(at, parent, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
             tell(news, .Comments { video, at, parent, more, found })
         }
         .Transcript { video } => {
             let lines = try { Option<Vec<Line>>.Some(fetch_transcript(video)?) } catch { _ => Option<Vec<Line>>.None }
             tell(news, .Transcript { video, lines })
         }
-        .Rate { video, to, locale } => try { rate(video, to, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Details { video: video.clone(), locale: locale.clone() }), comment: "" }) }
-        .LikeComment { video, comment, on, locale } => try { like_comment(video, comment, on, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .None, comment: comment.clone() }) }
+        .Rate { video, to, locale } => try { rate(video, to, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Details { video: video.clone(), locale: locale.clone() }), comment: "" }) }
+        .LikeComment { video, comment, on, locale } => try { like_comment(video, comment, on, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .None, comment: comment.clone() }) }
         .Shelves { video, locale } => {
-            let shelves = try { fetch_shelves(video, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
+            let shelves = try { fetch_shelves(video, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
             tell(news, .Shelves { video, shelves })
         }
-        .Shelve { video, shelf, on, locale } => try { put_on_shelf(video, shelf, on, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Shelves { video: video.clone(), locale: locale.clone() }), comment: "" }) }
+        .Shelve { video, shelf, on, locale } => try { put_on_shelf(video, shelf, on, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Shelves { video: video.clone(), locale: locale.clone() }), comment: "" }) }
         .Load { turn, feed, place, query, locale } => {
-            load_feed(feed, query, token_of(session)?, locale, place) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
+            load_feed(feed, query, locale, place) { move videos => tell(news, .Videos { turn, videos: move videos }) }?
         }
-        .SignIn => {
-            let code = ask_code()?
-            tell(news, .Code { shown: code.shown.clone(), url: code.url.clone() })
-            for _ in 0..(1800 / code.every_s) {
-                std.tasks.sleep(std.time.seconds(code.every_s.to_i64())) catch { _ => return }
-                if jobs.is_closed() { return }
-                let got = session.with { mut s => try redeem(code, mut s) }
-                if got? is .Some(saved) { tell(news, .SignedIn { saved }); return }
-            }
-            fail .Expired
-        }
-        .SignOut => session.with { mut s => s = Session {} }
     }
 }
 

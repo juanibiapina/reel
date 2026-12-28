@@ -49,7 +49,6 @@ struct Status {
     frames: u64
     lines: u64
     signed_in: bool
-    code: str
     trouble: str
 }
 
@@ -67,7 +66,7 @@ fn status_of(s: App) -> Status {
         id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
         time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
         full: s.stage.full, volume: s.volume, frames: s.play.frames, lines: s.play.lines
-        signed_in: s.signed_in, code: s.code.clone(), trouble: if s.refusal.is_empty() { s.trouble.clone() } else { s.refusal.clone() }
+        signed_in: s.signed_in, trouble: if s.refusal.is_empty() { s.trouble.clone() } else { s.refusal.clone() }
     }
 }
 
@@ -75,7 +74,7 @@ fn Status.text(t: Status) -> str {
     let who = if t.signed_in { "signed in" } else { "not signed in" }
     let what = if t.id.is_empty() { "${t.state} · ${t.page} · ${t.videos} videos" }
         else { "${t.state} · ${clock(t.time.to_f64())} of ${clock(t.duration.to_f64())}${if t.full { " · full screen" } else { "" }}${if t.title.is_empty() { "" } else { "\n${joined(t.title, t.channel)}" }}\nhttps://youtu.be/${t.id}" }
-    let more = if !t.code.is_empty() { "\nenter ${t.code} at https://www.google.com/device" } else if !t.trouble.is_empty() { "\n${t.trouble}" } else { "" }
+    let more = if !t.trouble.is_empty() { "\n${t.trouble}" } else { "" }
     "${what}\n${who}${more}\n"
 }
 

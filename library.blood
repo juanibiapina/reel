@@ -35,11 +35,10 @@ fn load_library(home: str) -> Library needs { std.sys.Fs } {
 /// Asked for in English, whatever the setting, because `age` reads the answer.
 fn library_locale(locale: Locale) -> Locale { Locale { language: "en", country: locale.country.clone() } }
 
-fn fetch_library(token: str, locale: Locale) -> Library needs { Net } fails { Trouble } {
-    if token.is_empty() { fail .SignedOut }
-    let subscribed = read_channels(browse_page("FEsubscriptions", token, locale)?)?
+fn fetch_library(locale: Locale) -> Library needs { Net } fails { Trouble } {
+    let subscribed = read_channels(browse_page("FEsubscriptions", locale)?)?
     let history: Vec<Video> = []
-    load_feed(.History, "", token, locale, Place {}, REMEMBER) { move page => for v in page { history.push(v.clone()) } }?
+    load_feed(.History, "", locale, Place {}, REMEMBER) { move page => for v in page { history.push(v.clone()) } }?
     Library { channels: follow(subscribed, history), history }
 }
 
@@ -60,8 +59,8 @@ fn find_channel(channels: Vec<Channel>, id: str) -> Option<Channel> {
 }
 
 /// A channel's latest uploads, and the name it goes by: a video made with others says "and 2 more".
-fn fetch_uploads(id: str, token: str, locale: Locale) -> (str, Vec<Video>) needs { Net } fails { Trouble } {
-    let answer = browse_page(uploads_id(id), token, locale)?
+fn fetch_uploads(id: str, locale: Locale) -> (str, Vec<Video>) needs { Net } fails { Trouble } {
+    let answer = browse_page(uploads_id(id), locale)?
     let seen: Set<str> = Set.new()
     let (videos, _) = read_page(answer, mut seen)?
     let owner = "contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.twoColumnRenderer.leftColumn.entityMetadataRenderer.bylines.0.lineRenderer.items.1.lineItemRenderer.text"
@@ -70,17 +69,17 @@ fn fetch_uploads(id: str, token: str, locale: Locale) -> (str, Vec<Video>) needs
 }
 
 /// The first videos of a playlist, in its order.
-fn fetch_row(id: str, token: str, locale: Locale) -> Vec<Video> needs { Net } fails { Trouble } {
+fn fetch_row(id: str, locale: Locale) -> Vec<Video> needs { Net } fails { Trouble } {
     let seen: Set<str> = Set.new()
-    let (videos, _) = read_page(browse_page(Feed.Playlist.browse_id(Place { id: id.clone() }), token, locale)?, mut seen)?
+    let (videos, _) = read_page(browse_page(Feed.Playlist.browse_id(Place { id: id.clone() }), locale)?, mut seen)?
     videos
 }
 
 /// A channel's picture, from the page of a video of its own. One made with others shows several.
-fn fetch_avatar(uploads: Vec<Video>, token: str, locale: Locale) -> str needs { Net } fails { Trouble } {
+fn fetch_avatar(uploads: Vec<Video>, locale: Locale) -> str needs { Net } fails { Trouble } {
     let at = "contents.singleColumnWatchNextResults.results.results.contents.0.itemSectionRenderer.contents.0.videoMetadataRenderer.owner.videoOwnerRenderer.thumbnail.thumbnails.0.url"
     for i in 0..std.num.min(uploads.len(), 3) {
-        let answer = fetch("${API}next", request("\"videoId\":${quoted(uploads[i].id)}", locale), token)?
+        let answer = ask_youtube("next", request("\"videoId\":${quoted(uploads[i].id)}", locale))?
         let url = text_at(std.json.Cursor.new(answer), at) catch { std.json.Bad { .. } => "" }
         if !url.starts_with("https://") { continue }
         let size = url.find("=s") ?? url.len()
@@ -89,9 +88,8 @@ fn fetch_avatar(uploads: Vec<Video>, token: str, locale: Locale) -> str needs { 
     ""
 }
 
-fn set_subscribed(id: str, on: bool, token: str, locale: Locale) needs { Net } fails { Trouble } {
-    if token.is_empty() { fail .SignedOut }
-    let _ = fetch("${API}subscription/${if on { "subscribe" } else { "unsubscribe" }}", request("\"channelIds\":[${quoted(id)}]", locale), token)?
+fn set_subscribed(id: str, on: bool, locale: Locale) needs { Net } fails { Trouble } {
+    let _ = ask_youtube("subscription/${if on { "subscribe" } else { "unsubscribe" }}", request("\"channelIds\":[${quoted(id)}]", locale))?
 }
 
 /// The subscriptions, from the tabs beside YouTube's own page of them. Its A-Z list holds them all

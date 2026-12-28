@@ -98,9 +98,12 @@ void reel_tick_run(uint64_t run) {
 // Wakes the window loop from any thread.
 void reel_wake(void) { (void)!write(tick_pipe[1], "w", 1); }
 
-// One HTTPS request, blocking, from a worker thread. Holds the answer until reel_fetch_free.
+void reel_sign(NSMutableURLRequest *r);
+void reel_keep_login(NSHTTPURLResponse *answer);
+
+// One HTTPS request, blocking, from a worker thread. A signed one is in the name of the page's login. Holds the answer until reel_fetch_free.
 uint64_t reel_fetch(const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len,
-                    const uint8_t *token, size_t token_len, uint64_t *status, uint64_t *len) {
+                    uint64_t is_signed, uint64_t *status, uint64_t *len) {
     @autoreleasepool {
         *status = 0;
         *len = 0;
@@ -116,12 +119,12 @@ uint64_t reel_fetch(const uint8_t *url, size_t url_len, const uint8_t *body, siz
             r.HTTPBody = [NSData dataWithBytes:body length:body_len];
             [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         }
-        if (token_len) [r setValue:[@"Bearer " stringByAppendingString:text(token, token_len)] forHTTPHeaderField:@"Authorization"];
+        if (is_signed) reel_sign(r);
         __block NSData *answer = nil;
         __block NSInteger code = 0;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
-            if (!e) { answer = d; code = ((NSHTTPURLResponse *)resp).statusCode; }
+            if (!e) { answer = d; code = ((NSHTTPURLResponse *)resp).statusCode; if (is_signed) reel_keep_login((NSHTTPURLResponse *)resp); }
             dispatch_semaphore_signal(done);
         }] resume];
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);

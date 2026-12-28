@@ -68,8 +68,8 @@ fn seek_key(c: std.json.Cursor, key: str, mut found: Vec<u8>) -> bool fails { st
     false
 }
 
-fn fetch_details(id: str, token: str, locale: Locale) -> Details needs { Net } fails { Trouble } {
-    let answer = fetch("${API}next", request("\"videoId\":${quoted(id)}", locale), token)?
+fn fetch_details(id: str, locale: Locale) -> Details needs { Net } fails { Trouble } {
+    let answer = ask_youtube("next", request("\"videoId\":${quoted(id)}", locale))?
     let d = read_details(id, answer) catch { std.json.Bad { .. } => fail .Unreadable }
     let seen: Set<str> = Set.new()
     seen.insert(id.clone())
@@ -118,8 +118,8 @@ fn read_details(id: str, answer: [u8]) -> Details fails { std.json.Bad } {
 }
 
 /// A page of comments, or of the answers to `parent`, and where the next page starts.
-fn fetch_comments(at: str, parent: str, token: str, locale: Locale) -> (Vec<Comment>, str) needs { Net } fails { Trouble } {
-    let answer = fetch("${API}next", request("\"continuation\":${quoted(at)}", locale), token)?
+fn fetch_comments(at: str, parent: str, locale: Locale) -> (Vec<Comment>, str) needs { Net } fails { Trouble } {
+    let answer = ask_youtube("next", request("\"continuation\":${quoted(at)}", locale))?
     read_comments(answer, parent) catch { std.json.Bad { .. } => fail .Unreadable }
 }
 
@@ -143,13 +143,13 @@ fn read_comments(answer: [u8], parent: str) -> (Vec<Comment>, str) fails { std.j
     (out, text_at(all, "${at}.continuations.0.nextContinuationData.continuation")?)
 }
 
-fn rate(id: str, to: Rating, token: str, locale: Locale) needs { Net } fails { Trouble } {
+fn rate(id: str, to: Rating, locale: Locale) needs { Net } fails { Trouble } {
     let way = match to { .Like => "like", .Dislike => "dislike", .None => "removelike" }
-    let _ = fetch("${API}like/${way}", request("\"target\":{\"videoId\":${quoted(id)}}", locale), token)?
+    let _ = ask_youtube("like/${way}", request("\"target\":{\"videoId\":${quoted(id)}}", locale))?
 }
 
-fn fetch_shelves(id: str, token: str, locale: Locale) -> Vec<Shelf> needs { Net } fails { Trouble } {
-    let answer = fetch("${API}playlist/get_add_to_playlist", request("\"videoIds\":[${quoted(id)}],\"excludeWatchLater\":false", locale), token)?
+fn fetch_shelves(id: str, locale: Locale) -> Vec<Shelf> needs { Net } fails { Trouble } {
+    let answer = ask_youtube("playlist/get_add_to_playlist", request("\"videoIds\":[${quoted(id)}],\"excludeWatchLater\":false", locale))?
     read_shelves(answer) catch { std.json.Bad { .. } => fail .Unreadable }
 }
 
@@ -166,17 +166,17 @@ fn read_shelves(answer: [u8]) -> Vec<Shelf> fails { std.json.Bad } {
     out
 }
 
-fn put_on_shelf(id: str, shelf: str, on: bool, token: str, locale: Locale) needs { Net } fails { Trouble } {
+fn put_on_shelf(id: str, shelf: str, on: bool, locale: Locale) needs { Net } fails { Trouble } {
     let change = if on { "\"action\":\"ACTION_ADD_VIDEO\",\"addedVideoId\"" } else { "\"action\":\"ACTION_REMOVE_VIDEO_BY_VIDEO_ID\",\"removedVideoId\"" }
-    let answer = fetch("${API}browse/edit_playlist", request("\"playlistId\":${quoted(shelf)},\"actions\":[{${change}:${quoted(id)}}]", locale), token)?
+    let answer = ask_youtube("browse/edit_playlist", request("\"playlistId\":${quoted(shelf)},\"actions\":[{${change}:${quoted(id)}}]", locale))?
     if refused(answer) { fail .Refused { status: 200 } }
 }
 
 /// YouTube also says no with a yes for a status.
 fn refused(answer: [u8]) -> bool { (std.text.from_utf8_slice(answer) catch { std.Malformed { .. } => "" }).contains("STATUS_FAILED") }
 
-fn like_comment(video: str, comment: str, on: bool, token: str, locale: Locale) needs { Net } fails { Trouble } {
-    let answer = fetch("${API}comment/perform_comment_action", request("\"actions\":[${quoted(vote_message(video, comment, on))}]", locale), token)?
+fn like_comment(video: str, comment: str, on: bool, locale: Locale) needs { Net } fails { Trouble } {
+    let answer = ask_youtube("comment/perform_comment_action", request("\"actions\":[${quoted(vote_message(video, comment, on))}]", locale))?
     if refused(answer) { fail .Refused { status: 200 } }
 }
 

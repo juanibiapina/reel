@@ -73,9 +73,7 @@ struct App {
     library_ns: u64 = 0
     keep_library: bool = false
     trouble: str = ""
-    /// The sign in code while it can still be entered, and whether its page is on screen.
-    code: str = ""
-    code_url: str = ""
+    /// Whether to show YouTube's sign in. The window loop does, as that waits for the person.
     asking: bool = false
     signed_in: bool = false
     // Watching
@@ -317,9 +315,8 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.step_aside()
             s.trouble = ""
             s.asking = true
-            if s.code.is_empty() { s.jobs.push(.SignIn) } else { Av.browser(s.code_url) }
         }
-        .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.forget_library(); s.load(.Home) }
+        .SignOut => { s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.forget_library(); s.load(.Home) }
         .Open(video) => {
             if s.on_screen(video.id) && s.refusal.is_empty() {
                 s.aside = false
@@ -441,40 +438,24 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
             s.reading = false
             s.library_ns = 0
             if trouble is .SignedOut { s.signed_in = false }
-            if s.channels.is_empty() && s.feed is .New { s.trouble = trouble.text() }
-        }
-        .Code { shown, url } => { s.code = shown; s.code_url = url.clone(); Av.browser(url) }
-        .SignedIn { saved } => {
-            s.code = ""
-            s.signed_in = true
-            s.refresh_library()
-            s.load(.New)
-            if Net.keep(account_path(s.home), std.bytes.of_str(std.json.encode(saved))) == 0 {
-                s.trouble = "Signed in, but the account can't be saved, so reel will ask again next time."
-            }
+            else if s.channels.is_empty() && s.feed is .New { s.trouble = trouble.text() }
         }
         .Failed { trouble } => {
             if trouble is .SignedOut { s.signed_in = false }
-            if trouble is .Expired { s.code = "" }
-            if trouble is .Expired && !s.asking { return }
-            s.asking = false
             s.loading = false
-            s.trouble = trouble.text()
+            // The page has a button for that.
+            if !(trouble is .SignedOut) { s.trouble = trouble.text() }
         }
     }
     r.invalidate_all()
 }
 
-/// The token lives in a file only this user can read. The Keychain ties an item to one build of the
-/// app, and would stop every update of reel at a permission dialog.
-fn account_path(home: str) -> str { "${home}/Library/Application Support/reel/account.json" }
-
-fn saved_account(home: str) -> Option<Saved> needs { std.sys.Fs } {
-    try { Option<Saved>.Some(std.json.decode<Saved>(std.sys.Fs.read_text(account_path(home))?)?) } catch {
-        std.sys.IoError { .. } => Option<Saved>.None
-        std.Malformed { .. } => Option<Saved>.None
-        std.json.Bad { .. } => Option<Saved>.None
-    }
+/// Shows YouTube's sign in until it is done or closed.
+fn App.log_in(mut s: App) -> bool needs { Av } {
+    if Av.web_signin() != 1 { return false }
+    s.signed_in = true
+    s.refresh_library()
+    true
 }
 
 /// Takes in what the page says about the open video, and puts its picture where it belongs.
@@ -482,8 +463,7 @@ fn App.follow(mut s: App) needs { Av } {
     let before = s.play
     s.play.refresh()
     if s.play.must_sign_in && s.refusal.is_empty() {
-        // The page has its own login, apart from the one for the lists.
-        if s.video is .Some(video) && Av.web_signin() == 1 { Av.open(video.id, s.marked_at, if s.play.playing { 1 } else { 0 }) }
+        if s.video.clone() is .Some(video) && s.log_in() { Av.open(video.id, s.marked_at, if s.play.playing { 1 } else { 0 }) }
         else { s.refusal = "YouTube wants you to sign in before it plays this." }
     }
     if s.play.questioned && s.refusal.is_empty() {
@@ -560,11 +540,12 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std
         if s.forget {
             s.forget = false
             s.keep_library = false
-            for path in [account_path(s.home), library_path(s.home)] { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
+            std.sys.Fs.remove(library_path(s.home)) catch { std.sys.IoError { .. } => {} }
         }
         if s.keep_library { s.keep_library = false; let _ = Net.keep(library_path(s.home), std.bytes.of_str(std.json.encode(Library { channels: s.channels.clone(), history: s.history.clone() }))) }
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item) }
         if s.video.is_some() { s.follow(); see_window(mut s, mut r); r.invalidate(.Main) }
+        if s.asking { s.asking = false; if s.log_in() { s.load(.New) } }
         if s.called { s.called = false; answer_call(mut s, mut r, listener) }
         let now = Option<Left>.Some(s.left())
         if now != left { let _ = Net.keep(left_path(s.home), std.bytes.of_str(std.json.encode(s.left()))); left = now }
@@ -585,30 +566,27 @@ pub fn main() -> u8 {
         if args.len() == 3 && args[0] == "--preview" { return preview(args[1], args[2]) }
         if args.len() == 2 && args[0] == "--parse" { return parse_file(args[1]) }
         if args.len() == 3 && args[0] == "--save" { return save_answer(args[1], args[2]) }
-        if args.len() == 1 && args[0] == "--web-signin" { return if Av.web_signin() == 1 { 0 } else { 1 } }
         if args.len() > 0 { return command(args) }
         // One window is enough: a second launch leaves the first in charge.
         if ask(["status"]) is .Some(_) { return 0 }
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
         let listener = std.sys.Unix.listen(socket_path(), 8) catch { std.sys.IoError { .. } => return 1 }
-        let account = saved_account(std.sys.Env.var("HOME") ?? "")
         let jobs = std.sync.Channel.new<Job>(0)
         let quiet = std.sync.Channel.new<Job>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
-        let signed_in = account.is_some()
-        let session = std.sync.Mutex.new(Session { saved: account })
+        let signed_in = Av.login() == 1
         scope {
-            let a = fork { work(jobs, news, session) }
-            let b = fork { work(jobs, news, session) }
-            let c = fork { work(jobs, news, session) }
+            let a = fork { work(jobs, news) }
+            let b = fork { work(jobs, news) }
+            let c = fork { work(jobs, news) }
             let d = fork { work_thumbs(thumbs, news) }
             let e = fork { work_thumbs(thumbs, news) }
             let f = fork { work_thumbs(thumbs, news) }
-            let g = fork { work(quiet, news, session) }
-            let h = fork { work(quiet, news, session) }
-            let i = fork { work(quiet, news, session) }
-            let j = fork { work(quiet, news, session) }
+            let g = fork { work(quiet, news) }
+            let h = fork { work(quiet, news) }
+            let i = fork { work(quiet, news) }
+            let j = fork { work(quiet, news) }
             window(jobs, quiet, thumbs, news, signed_in, listener)
             jobs.close()
             quiet.close()
@@ -630,7 +608,6 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move quiet)
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)
-        let _ = std.sync.Mutex.into_inner(move session)
         0
     }
 }

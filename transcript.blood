@@ -20,15 +20,19 @@ struct Transcript {
 
 const LINE_TIME: f32 = 52.0
 
-/// YouTube's app for Android gets the captions' addresses without a login. The one for a TV gets none, and
-/// those in the page want proof that the page asked.
+/// The app for a TV isn't told where the captions are, so this asks as the website.
 fn fetch_transcript(id: str) -> Vec<Line> needs { Net } fails { Trouble } {
     let body = """
-{"context":{"client":{"clientName":"ANDROID","clientVersion":"20.10.38","androidSdkVersion":34,"hl":"en"}},"videoId":${quoted(id)}}
+{"context":{"client":{"clientName":"WEB","clientVersion":"2.20261220.01.00","hl":"en"}},"videoId":${quoted(id)}}
 """
-    let answer = fetch("${API}player", body)?
+    let answer = ask_youtube("player", body)?
     let url = captions_url(answer) catch { std.json.Bad { .. } => fail .Unreadable }
-    if url.is_empty() { return [] }
+    if url.is_empty() {
+        // Only of a video it would play does YouTube say whether there are captions.
+        let state = text_at(std.json.Cursor.new(answer), "playabilityStatus.status") catch { std.json.Bad { .. } => fail .Unreadable }
+        if state == "OK" { return [] }
+        fail .SignedOut
+    }
     let captions = fetch(url)?
     read_lines(captions) catch { std.json.Bad { .. } => fail .Unreadable }
 }
@@ -119,7 +123,7 @@ fn transcript(mut v: ui.View<Msg>, s: App) {
         .Unasked | .Coming => { v.row("wait", ui.Box { justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, ink(0.6)) }; return }
         .Missing => { v.text_box("none", "YouTube has no transcript of this video.", .Fill, .Hug, quiet); return }
         .Failed => {
-            v.text_box("failed", "YouTube didn't give the transcript.", .Fill, .Hug, quiet)
+            v.text_box("failed", if s.signed_in { "YouTube didn't give the transcript." } else { "Sign in to see the transcript." }, .Fill, .Hug, quiet)
             word_button(mut v, "again", "Try again", .Tab(.Transcript))
             return
         }

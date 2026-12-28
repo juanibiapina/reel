@@ -1,7 +1,6 @@
-/// YouTube as its TV app sees it: that client takes the account token a code sign in gives.
+/// YouTube as its TV app sees it. Its answers are short, and say how far each video was watched.
 namespace reel
 
-const API: str = "https://www.youtube.com/youtubei/v1/"
 const CLIENT_VERSION: str = "7.20261220.19.00"
 
 /// `shelf` is the row YouTube put it in. A playlist has the same card, and is one when `face`, the
@@ -54,8 +53,8 @@ fn Feed.browse_id(f: Feed, place: Place = Place {}) -> str {
 /// The list YouTube keeps of a channel's full videos, newest first and without its shorts.
 fn uploads_id(channel_id: str) -> str { if channel_id.len() > 2 { "VLUULF${channel_id[2..channel_id.len()]}" } else { "" } }
 
-fn browse_page(browse_id: str, token: str, locale: Locale) -> Vec<u8> needs { Net } fails { Trouble } {
-    fetch("${API}browse", request("\"browseId\":${quoted(browse_id)}", locale), token)?
+fn browse_page(browse_id: str, locale: Locale) -> Vec<u8> needs { Net } fails { Trouble } {
+    ask_youtube("browse", request("\"browseId\":${quoted(browse_id)}", locale))?
 }
 
 /// Enough to choose from without asking YouTube for pages nobody scrolls to.
@@ -63,8 +62,7 @@ const PLENTY: u64 = 60
 const PAGES: u64 = 8
 
 /// Hands over a feed page by page as it arrives.
-fn load_feed(feed: Feed, query: str, token: str, locale: Locale, place: Place = Place {}, plenty: u64 = PLENTY, page: |move Vec<Video>| -> ()) needs { Net } fails { Trouble } {
-    if feed is .History || feed is .Later || feed is .Playlists { if token.is_empty() { fail .SignedOut } }
+fn load_feed(feed: Feed, query: str, locale: Locale, place: Place = Place {}, plenty: u64 = PLENTY, page: |move Vec<Video>| -> ()) needs { Net } fails { Trouble } {
     let way = if feed is .Search { "search" } else { "browse" }
     let ask = match feed {
         .Search => "\"query\":${quoted(query)}"
@@ -72,7 +70,11 @@ fn load_feed(feed: Feed, query: str, token: str, locale: Locale, place: Place = 
     }
     let seen: Set<str> = Set.new()
     for n in 0..PAGES {
-        let answer = fetch("${API}${way}", request(ask, locale), token) catch { t => { if n == 0 { fail t }; return } }
+        let answer = ask_youtube("${way}", request(ask, locale)) catch {
+            // To nobody YouTube says that there is no such list.
+            Trouble.Refused { status } if status == 404 && feed is .Later => fail .SignedOut
+            t => { if n == 0 { fail t }; return }
+        }
         let (videos, next) = read_page(answer, mut seen)?
         page(move videos)
         if next.is_empty() || seen.len() >= plenty { return }
@@ -244,6 +246,13 @@ fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     .Some(Video { title: words(c, "metadata.tileMetadataRenderer.title")?.trim().clone(), channel_id: channel_of(c)?, channel, detail, length, watched, id, face })
 }
 
+fn between(s: str, open: str, close: str) -> Option<str> {
+    let at = s.find(open) catch { _ => return .None }
+    let from = at + open.len()
+    let to = s.find_from(close, from) catch { _ => return .None }
+    .Some(s[from..to].clone())
+}
+
 fn joined(a: str, b: str) -> str {
     if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a} · ${b}" }
 }
@@ -300,3 +309,6 @@ test "a tile with everything on one line" {
     assert all_videos(t) == [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", detail: "13M views · 1d ago", length: "3:33", watched: 61 }]
 }
 
+test "text between two marks" {
+    assert between("a<b>c", "<", ">") == .Some("b") && between("abc", "<", ">") == .None
+}

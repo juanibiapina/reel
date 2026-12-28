@@ -340,10 +340,8 @@ fn blank_row(mut v: ui.View<Msg>, r: u64, n: u64, w: f32) {
 
 fn page(mut v: ui.View<Msg>, s: App) {
     let first_time = s.feed is .New && s.sections.is_empty() && (s.reading || s.checking > 0)
-    if s.asking && s.code.is_empty() { waiting(mut v) }
-    else if s.asking { note(mut v, s.code, "Enter this code on the page that opened in your browser.") }
-    else if !s.trouble.is_empty() { note(mut v, "", s.trouble) }
-    else if !s.signed_in && s.sections.is_empty() && !s.loading {
+    if !s.trouble.is_empty() { note(mut v, "", s.trouble) }
+    else if !s.signed_in && (s.sections.is_empty() || s.feed is .New) && !s.loading {
         let button = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), bg: .Some(ink(0.95)), hover_bg: .Some(ink(1.0)), color: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
         v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
             v.text_box("why", "Sign in to see your own YouTube, or search for something.", .Hug, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6))

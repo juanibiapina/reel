@@ -7,7 +7,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
 - **Transcript:** what is said, beside the video, going along with it. Click a line to go there. Scroll away to read on, and *Back to now* returns.
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
-- **Account:** reel is for one signed in person. The lists come through a code sign in, the way a TV does it (`~/Library/Application Support/reel/account.json`, which only you can read). The video plays through YouTube's own page, which has a login of its own in reel's WebKit store. `reel signout` forgets both.
+- **Account:** reel is for one signed in person. You sign in once, on Google's own page, and the player, the lists and the comments all use that login. It stays in reel's own WebKit store, apart from your browsers. When Google wants a new sign in, the lists show a button for it. `reel signout` forgets it.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
 - **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
@@ -73,7 +73,7 @@ reel --parse answer.json           # the videos in a saved answer
 | `transcript.blood` | what is said in the video, and the list that goes along with it |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
-| `youtube.blood`, `account.blood` | the lists: YouTube's TV API and its sign in |
+| `youtube.blood` | the lists: YouTube's TV API |
 | `work.blood` | the worker threads |
 | `control.blood`, `settings.blood` | the command and the settings file |
 | `mac/web.m`, `mac/page.js` | YouTube's page: the login, the picture, no ads |

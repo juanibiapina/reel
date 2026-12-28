@@ -2,7 +2,7 @@
 namespace reel
 
 shareable extern service Net {
-    fn fetch(url: [u8], body: [u8], token: [u8], mut status: u64, mut len: u64) -> u64 = "reel_fetch"
+    fn fetch(url: [u8], body: [u8], signed: u64, mut status: u64, mut len: u64) -> u64 = "reel_fetch"
     fn fetch_copy(answer: u64, mut out: [u8]) = "reel_fetch_copy"
     fn fetch_free(answer: u64) = "reel_fetch_free"
     fn wake() = "reel_wake"
@@ -10,7 +10,7 @@ shareable extern service Net {
 }
 
 @derive(Copy, Eq, Show)
-enum Trouble { Offline, Refused { status: u64 }, Unreadable, SignedOut, Expired }
+enum Trouble { Offline, Refused { status: u64 }, Unreadable, SignedOut }
 
 fn Trouble.text(t: Trouble) -> str {
     match t {
@@ -18,15 +18,26 @@ fn Trouble.text(t: Trouble) -> str {
         .Refused { status } => "YouTube answered with an error (${status})."
         .Unreadable => "YouTube answered in a way reel doesn't understand."
         .SignedOut => "Sign in to see this."
-        .Expired => "The code ran out before it was entered. Sign in again for a new one."
     }
 }
 
+const API: str = "https://www.youtube.com/youtubei/v1/"
+
 /// GET, or POST when `body` is not empty.
-fn fetch(url: str, body: str = "", token: str = "") -> Vec<u8> needs { Net } fails { Trouble } {
+fn fetch(url: str, body: str = "") -> Vec<u8> needs { Net } fails { Trouble } { answer_of(url, body, 0)? }
+
+/// Asks YouTube as the person signed in to its page, or as nobody when nobody is.
+fn ask_youtube(way: str, body: str) -> Vec<u8> needs { Net } fails { Trouble } {
+    answer_of("${API}${way}", body, 1) catch {
+        Trouble.Refused { status } if status == 401 => fail .SignedOut
+        _ => ?
+    }
+}
+
+fn answer_of(url: str, body: str, signed: u64) -> Vec<u8> needs { Net } fails { Trouble } {
     let status: u64 = 0
     let len: u64 = 0
-    let answer = Net.fetch(url, body, token, mut status, mut len)
+    let answer = Net.fetch(url, body, signed, mut status, mut len)
     if answer == 0 { fail .Offline }
     defer Net.fetch_free(answer)
     if status >= 400 { fail .Refused { status } }

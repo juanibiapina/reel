@@ -33,19 +33,19 @@ fn shoot(mut s: App, path: str) needs { ui.WindowHost, Av, Net } {
 }
 
 /// The library as it is now, asked for one channel at a time.
-fn library_now(home: str, token: str) -> Library needs { Net } fails { Trouble } {
-    let library = fetch_library(token, library_locale(Locale {}))?
+fn library_now(home: str) -> Library needs { Net } fails { Trouble } {
+    let library = fetch_library(library_locale(Locale {}))?
     for i in 0..library.channels.len() {
-        let (name, videos) = fetch_uploads(library.channels[i].id, token, library_locale(Locale {})) catch { _ => continue }
+        let (name, videos) = fetch_uploads(library.channels[i].id, library_locale(Locale {})) catch { _ => continue }
         if !name.is_empty() { library.channels[i].name = name }
-        if library.channels[i].avatar.is_empty() { library.channels[i].avatar = fetch_avatar(videos, token, library_locale(Locale {})) catch { _ => "" } }
+        if library.channels[i].avatar.is_empty() { library.channels[i].avatar = fetch_avatar(videos, library_locale(Locale {})) catch { _ => "" } }
         library.channels[i].uploads = videos
     }
     let _ = Net.keep(library_path(home), std.bytes.of_str(std.json.encode(library)))
     library
 }
 
-fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, place: Place, query: str = "", width: f32 = 1120.0, playing: bool = false, pinned: Vec<Place> = []) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
+fn shoot_page(dir: str, library: Library, name: str, feed: Feed, place: Place, query: str = "", width: f32 = 1120.0, playing: bool = false, pinned: Vec<Place> = []) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
     let s = App { tick_fd: Av.tick_fd(), signed_in: true, marks: Marks { pinned: pinned.clone() }, query: query.clone(), opens_at: Rect { w: width, h: 700.0 }, size: Rect { w: width, h: 700.0 }, channels: library.channels.clone() }
     if playing {
         s.video = .Some(Video { id: SPECIMEN.clone(), title: "A video that plays on while you look around", channel: "Somebody" })
@@ -56,9 +56,9 @@ fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, pla
     s.remember(library.history)
     s.library_ns = std.perf.now_ns()
     s.load(feed, place)
-    if s.loading { load_feed(feed, query, token, Locale {}, place) { move page => for v in page { s.videos.push(v.clone()) } } catch { t => std.sys.Stdio.eprintln("${name}: ${t.text()}") } }
+    if s.loading { load_feed(feed, query, Locale {}, place) { move page => for v in page { s.videos.push(v.clone()) } } catch { t => std.sys.Stdio.eprintln("${name}: ${t.text()}") } }
     s.loading = false
-    if feed is .Playlists { for p in s.videos.clone() { s.hear_row(p.id, try { fetch_row(p.id, token, Locale {})? }.ok()) } }
+    if feed is .Playlists { for p in s.videos.clone() { s.hear_row(p.id, try { fetch_row(p.id, Locale {})? }.ok()) } }
     s.arrange()
     s.jobs.clear()
     shoot(mut s, "${dir}/${name}.png")
@@ -67,18 +67,18 @@ fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, pla
 /// A video with everything around it: chapters, links, comments and answers.
 const SPECIMEN: str = "XqEgo0AYT_s"
 
-fn shoot_watch(dir: str, token: str, name: str, tab: Option<Tab>, width: f32) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
+fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
     let window = Rect { w: width, h: 700.0 }
     let s = App { tick_fd: Av.tick_fd(), signed_in: true, opens_at: window, size: window, video: .Some(Video { id: SPECIMEN.clone() }), play: Playback { playing: true, time: 1352.0, duration: 2563.0 } }
-    let details = fetch_details(SPECIMEN, token, Locale {}) catch { t => { std.sys.Stdio.eprintln("${name}: ${t.text()}"); return } }
+    let details = fetch_details(SPECIMEN, Locale {}) catch { t => { std.sys.Stdio.eprintln("${name}: ${t.text()}"); return } }
     let start = details.top.clone()
     s.wanted.push(SPECIMEN.clone())
     if tab is .Some(t) {
         s.beside = Beside { open: true, tab: t, slide: ui.motion.Track.rest(1.0) }
-        let (found, more) = fetch_comments(start, "", token, Locale {}) catch { _ => (Vec.new<Comment>(), "") }
+        let (found, more) = fetch_comments(start, "", Locale {}) catch { _ => (Vec.new<Comment>(), "") }
         s.hear_comments(SPECIMEN, "", "", more, found)
         if found.len() > 0 {
-            let (answers, _) = fetch_comments(found[0].replies_at, found[0].id, token, Locale {}) catch { _ => (Vec.new<Comment>(), "") }
+            let (answers, _) = fetch_comments(found[0].replies_at, found[0].id, Locale {}) catch { _ => (Vec.new<Comment>(), "") }
             s.beside.unfolded.insert(found[0].id.clone())
             s.hear_comments(SPECIMEN, "", found[0].id, "", answers)
         }
@@ -91,33 +91,32 @@ fn shoot_watch(dir: str, token: str, name: str, tab: Option<Tab>, width: f32) ne
 
 fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let account = std.sys.Env.var("HOME") ?? ""
-    let session = Session { saved: saved_account(account) }
-    let token = session.token() catch { _ => "" }
+    let _ = Av.login()
     let library = load_library(account)
-    if library.channels.is_empty() { library = library_now(account, token) catch { t => { std.sys.Stdio.eprintln("library: ${t.text()}"); Library {} } } }
-    shoot_page(dir, library, token, "search", .Search, Place {}, words)
+    if library.channels.is_empty() { library = library_now(account) catch { t => { std.sys.Stdio.eprintln("library: ${t.text()}"); Library {} } } }
+    shoot_page(dir, library, "search", .Search, Place {}, words)
     if !library.channels.is_empty() {
         let c = library.channels[0].clone()
-        shoot_page(dir, library, token, "new", .New, Place {})
-        shoot_page(dir, library, token, "new-narrow", .New, Place {}, "", 620.0)
-        shoot_page(dir, library, token, "playing", .New, Place {}, "", 1120.0, true)
-        shoot_page(dir, library, token, "playing-narrow", .New, Place {}, "", 620.0, true)
-        shoot_page(dir, library, token, "home", .Home, Place {})
+        shoot_page(dir, library, "new", .New, Place {})
+        shoot_page(dir, library, "new-narrow", .New, Place {}, "", 620.0)
+        shoot_page(dir, library, "playing", .New, Place {}, "", 1120.0, true)
+        shoot_page(dir, library, "playing-narrow", .New, Place {}, "", 620.0, true)
+        shoot_page(dir, library, "home", .Home, Place {})
         let liked = Place { id: "LL", title: "Liked videos" }
-        shoot_page(dir, library, token, "playlists", .Playlists, Place {}, "", 1120.0, false, [liked.clone()])
-        shoot_page(dir, library, token, "playlists-narrow", .Playlists, Place {}, "", 620.0, false, [liked.clone()])
-        shoot_page(dir, library, token, "pinned", .Playlist, liked, "", 1120.0, false, [liked.clone()])
-        shoot_page(dir, library, token, "pinned-narrow", .Playlist, liked, "", 620.0, false, [liked.clone()])
-        shoot_page(dir, library, token, "channel", .Channel, Place { id: c.id.clone(), title: c.name.clone() })
+        shoot_page(dir, library, "playlists", .Playlists, Place {}, "", 1120.0, false, [liked.clone()])
+        shoot_page(dir, library, "playlists-narrow", .Playlists, Place {}, "", 620.0, false, [liked.clone()])
+        shoot_page(dir, library, "pinned", .Playlist, liked, "", 1120.0, false, [liked.clone()])
+        shoot_page(dir, library, "pinned-narrow", .Playlist, liked, "", 620.0, false, [liked.clone()])
+        shoot_page(dir, library, "channel", .Channel, Place { id: c.id.clone(), title: c.name.clone() })
     }
-    shoot_watch(dir, token, "watch", .None, 1120.0)
-    shoot_watch(dir, token, "comments", .Some(.Comments), 1120.0)
-    shoot_watch(dir, token, "transcript", .Some(.Transcript), 1120.0)
-    shoot_watch(dir, token, "transcript-narrow", .Some(.Transcript), 620.0)
-    shoot_watch(dir, token, "chapters", .Some(.Chapters), 1120.0)
-    shoot_watch(dir, token, "about", .Some(.About), 1120.0)
-    shoot_watch(dir, token, "related", .Some(.Related), 1120.0)
-    shoot_watch(dir, token, "comments-narrow", .Some(.Comments), 620.0)
+    shoot_watch(dir, "watch", .None, 1120.0)
+    shoot_watch(dir, "comments", .Some(.Comments), 1120.0)
+    shoot_watch(dir, "transcript", .Some(.Transcript), 1120.0)
+    shoot_watch(dir, "transcript-narrow", .Some(.Transcript), 620.0)
+    shoot_watch(dir, "chapters", .Some(.Chapters), 1120.0)
+    shoot_watch(dir, "about", .Some(.About), 1120.0)
+    shoot_watch(dir, "related", .Some(.Related), 1120.0)
+    shoot_watch(dir, "comments-narrow", .Some(.Comments), 620.0)
     0
 }
 
@@ -136,9 +135,9 @@ fn parse_file(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 fn save_answer(page: str, path: str) -> u8 needs { Net, std.sys.Fs, std.sys.Stdio, std.sys.Env, Av } {
     let id = if feed_named(page) is .Some(feed) { feed.browse_id() } else { page.clone() }
     if id.is_empty() { return 2 }
-    let session = Session { saved: saved_account(std.sys.Env.var("HOME") ?? "") }
+    let _ = Av.login()
     try {
-        let answer = browse_page(id, session.token()?, Locale {})?
+        let answer = browse_page(id, Locale {})?
         if Net.keep(path, answer) == 1 { 0 } else { 1 }
     } catch {
         t => { std.sys.Stdio.eprintln(t.text()); 1 }

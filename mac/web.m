@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include <CommonCrypto/CommonCrypto.h>
 #include <stdint.h>
 
 void reel_wake(void);
@@ -18,6 +19,78 @@ static void with_login(void (^then)(BOOL in)) {
         }
         then(in);
     }];
+}
+
+// The page's login, for what reel itself asks YouTube. WebKit only tells the main thread, and the workers ask.
+static NSString *login_cookies, *login_key;
+static NSObject *login_lock;
+static NSString *const kSite = @"https://www.youtube.com";
+
+static void read_login(void (^then)(void)) {
+    [WKWebsiteDataStore.defaultDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
+        NSMutableArray *ours = [NSMutableArray new];
+        NSString *key = nil;
+        for (NSHTTPCookie *c in all) {
+            if (![c.domain isEqualToString:@".youtube.com"] && ![c.domain isEqualToString:@"www.youtube.com"]) continue;
+            [ours addObject:[NSString stringWithFormat:@"%@=%@", c.name, c.value]];
+            if ([c.name isEqualToString:@"SAPISID"]) key = c.value;
+        }
+        @synchronized(login_lock) { login_key = key; login_cookies = [ours componentsJoinedByString:@"; "]; }
+        if (then) then();
+    }];
+}
+
+@interface ReelCookies : NSObject <WKHTTPCookieStoreObserver>
+@end
+@implementation ReelCookies
+- (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)store { (void)store; read_login(nil); }
+@end
+
+// Reads the login, and keeps up with it from then on: Google changes the cookies as the page plays.
+uint64_t reel_login(void) {
+    @autoreleasepool {
+        static ReelCookies *watcher;
+        if (!watcher) {
+            login_lock = [NSObject new];
+            watcher = [ReelCookies new];
+            [WKWebsiteDataStore.defaultDataStore.httpCookieStore addObserver:watcher];
+        }
+        __block BOOL known = NO;
+        read_login(^{ known = YES; });
+        NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+        while (!known && end.timeIntervalSinceNow > 0) [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        return login_key != nil;
+    }
+}
+
+// Signs a request the way YouTube's page signs its own. Without a login it stays as it is.
+void reel_sign(NSMutableURLRequest *r) {
+    r.HTTPShouldHandleCookies = NO;
+    NSString *key, *cookies;
+    @synchronized(login_lock) { key = login_key; cookies = login_cookies; }
+    if (!key) return;
+    long now = time(NULL);
+    NSData *text = [[NSString stringWithFormat:@"%ld %@ %@", now, key, kSite] dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char sum[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(text.bytes, (CC_LONG)text.length, sum);
+    NSMutableString *hash = [NSMutableString new];
+    for (size_t i = 0; i < sizeof sum; i++) [hash appendFormat:@"%02x", sum[i]];
+    [r setValue:[NSString stringWithFormat:@"SAPISIDHASH %ld_%@", now, hash] forHTTPHeaderField:@"Authorization"];
+    [r setValue:cookies forHTTPHeaderField:@"Cookie"];
+    [r setValue:kSite forHTTPHeaderField:@"Origin"];
+    [r setValue:kSite forHTTPHeaderField:@"X-Origin"];
+    [r setValue:@"0" forHTTPHeaderField:@"X-Goog-AuthUser"];
+}
+
+// Google changes the cookies in its answers too, and the page has to know the new ones.
+void reel_keep_login(NSHTTPURLResponse *answer) {
+    NSArray<NSHTTPCookie *> *fresh = [NSHTTPCookie cookiesWithResponseHeaderFields:answer.allHeaderFields forURL:answer.URL];
+    if (!fresh.count) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Signed out in the meantime.
+        if (!login_key) return;
+        for (NSHTTPCookie *c in fresh) [WKWebsiteDataStore.defaultDataStore.httpCookieStore setCookie:c completionHandler:nil];
+    });
 }
 
 @interface ReelLogin : NSObject <WKUIDelegate, WKNavigationDelegate, NSWindowDelegate>
@@ -118,8 +191,9 @@ static uint64_t ask_person(NSString *title, NSString *address, BOOL arrive) {
 
 
 uint64_t reel_web_signin(void) {
-    return ask_person(@"Sign in to YouTube for reel",
+    uint64_t in = ask_person(@"Sign in to YouTube for reel",
         @"https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3D%252F", NO);
+    return in && reel_login();
 }
 
 // What runs in the page. Kept as JavaScript in page.js, which the build puts here.
@@ -374,6 +448,7 @@ void reel_surface(uint64_t cover, double x, double y, double w, double h) {
 
 void reel_web_signout(void) {
     @autoreleasepool {
+        @synchronized(login_lock) { login_key = login_cookies = nil; }
         [WKWebsiteDataStore.defaultDataStore removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes
                                                  modifiedSince:NSDate.distantPast completionHandler:^{}];
     }

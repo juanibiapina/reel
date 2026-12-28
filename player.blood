@@ -12,6 +12,8 @@ extern service Av {
     fn state(mut out: [f64]) = "reel_state"
     fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"
     fn surface(cover: u64, x: f64, y: f64, w: f64, h: f64) = "reel_surface"
+    /// Reads the login of YouTube's page, and keeps up with it from then on. 1 when there is one.
+    fn login() -> u64 = "reel_login"
     fn web_signin() -> u64 = "reel_web_signin"
     fn web_check() -> u64 = "reel_web_check"
     fn web_signout() = "reel_web_signout"
