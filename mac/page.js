@@ -43,8 +43,9 @@
     media.play = function () { mute.call(this, true); return play.call(this); };
   }
   // A video that was left paused comes back paused. The player only loads by playing, so until its first
-  // picture it does that unheard.
-  let hushed = !!start.paused;
+  // picture it does that unheard. It also plays by itself once or twice after that picture, when it has
+  // gone to its place, so the pause holds until the player has left it alone for a while.
+  let hushed = !!start.paused, held_at = 0;
   if (hushed) {
     const media = HTMLMediaElement.prototype, play = media.play;
     media.play = function () { if (hushed) this.muted = true; return play.call(this); };
@@ -115,7 +116,10 @@
       if (off && now - loaded_at < 8000) return;
       if (v.readyState >= 3 && !v.paused && v.currentTime > start.at + 1.5) settled = true;
     }
-    if (hushed && v.readyState >= 2) { v.pause(); unhush(); }
+    if (hushed && v.readyState >= 2) {
+      if (!v.paused || !held_at) { v.pause(); held_at = performance.now(); }
+      else if (performance.now() - held_at > 1500) unhush();
+    }
     const size = innerWidth + 'x' + innerHeight;
     // The player picks its quality by the size it thinks it has.
     if (sized !== size) { sized = size; window.dispatchEvent(new Event('resize')); }
