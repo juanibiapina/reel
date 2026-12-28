@@ -85,6 +85,7 @@
     if (v.readyState >= 2) seen = true;
     if (!seen && (held || waited > 4000) && again < 6) {
       held = false;
+      moves = 0;
       again++;
       loaded_at = performance.now();
       p.loadVideoById(start.id, start.at || 0);

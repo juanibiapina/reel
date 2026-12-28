@@ -173,6 +173,8 @@ static int volume = 100, most_lines, captions, opened;
         return;
     }
     if (!id_.length && ![said[@"status"] length]) return;
+    // Between two streams the player knows neither time nor length, and the place to go on from would be lost.
+    if (pictured && [said[@"ready"] intValue] == 0) return;
     heard = said;
     heard_at = CACurrentMediaTime();
     if ([said[@"ready"] intValue] >= 2 && [said[@"h"] intValue] > 0 && ![said[@"ad"] boolValue]) pictured = true;
