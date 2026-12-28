@@ -54,7 +54,7 @@
   const reel = window.__reel = {
     volume: start.volume, most: start.most, want: !start.paused, captions: !!start.captions,
     caption(on) { reel.captions = on; document.documentElement.classList.toggle('reel-captions', on); },
-    play(on) { reel.want = on; if (on && hushed) unhush(); const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
+    play(on) { reel.want = on; if (on && hushed) unhush(); const p = player(), v = video(); if (v) { if (on && p && p.playVideo && over(p, v)) p.playVideo(); else if (on) v.play(); else v.pause(); } },
     seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); settled = true; },
   };
   // YouTube's apps for a TV can't post comments, so this does it the way this page would.
@@ -72,6 +72,10 @@
     if (answer.status === 401 || answer.status === 403) return 'signin';
     return answer.ok && !(await answer.text()).includes('STATUS_FAILED') ? 'ok' : 'refused ' + answer.status;
   };
+  // After a seek the stream can stop a few hundredths of a second before the end. The video element then never
+  // says that it ended. YouTube's player mostly does, as its state 0, and else the video waits there for ever.
+  let short = false, short_at = 0;
+  const over = (p, v) => v.ended || short || (seen && !!p.getPlayerState && p.getPlayerState() === 0);
   const say = (m) => window.webkit.messageHandlers.reel.postMessage(m);
   const player = () => document.getElementById('movie_player');
   const video = () => document.querySelector('#movie_player video.html5-main-video') || document.querySelector('#movie_player video');
@@ -149,11 +153,14 @@
     // Signed out, YouTube asks about cookies, and plays nothing until it is answered.
     if (start.silent) { document.querySelector('ytd-consent-bump-v2-lightbox button[aria-label^="Reject"]')?.click(); }
     else if (!ad && !hushed && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
+    if (isFinite(v.duration) && v.duration > 0 && v.duration - v.currentTime < 0.25) {
+      if (!v.paused && v.readyState < 3) { short_at = short_at || performance.now(); if (performance.now() - short_at > 600) { short = true; v.pause(); } }
+    } else { short = false; short_at = 0; }
     const r = p.getPlayerResponse ? p.getPlayerResponse() : null, s = (r && r.playabilityStatus) || {};
     // "Video paused. Continue watching?"
     const ask = document.querySelector('yt-confirm-dialog-renderer #confirm-button button, yt-confirm-dialog-renderer #confirm-button');
     if (ask && ask.closest('tp-yt-paper-dialog')?.style.display !== 'none' && v.paused && reel.want === true) { ask.click(); v.play(); }
-    say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused, ended: v.ended, ready: v.readyState,
+    say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused, ended: over(p, v), ready: v.readyState,
       w: v.videoWidth, h: v.videoHeight, ad, skipped, asked, n: start.n, again, status: s.status || '', reason: s.reason || '',
       id: (p.getVideoData && p.getVideoData().video_id) || '', title: (p.getVideoData && p.getVideoData().title) || '', author: (p.getVideoData && p.getVideoData().author) || '',
       frames: v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0,

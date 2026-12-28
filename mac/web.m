@@ -252,7 +252,9 @@ static int volume = 100, most_lines, captions, opened;
     heard = said;
     heard_at = CACurrentMediaTime();
     if ([said[@"ready"] intValue] >= 2 && [said[@"h"] intValue] > 0 && ![said[@"ad"] boolValue]) pictured = true;
+    // What the page said just before it was told to play again can arrive after, and media keys start it over too.
     if ([said[@"ended"] boolValue]) over = true;
+    else if (pictured && ![said[@"paused"] boolValue] && [said[@"ready"] intValue] >= 3) over = false;
     reel_wake();
 }
 @end
