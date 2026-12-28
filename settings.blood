@@ -3,8 +3,6 @@
 namespace reel
 
 struct Settings {
-    /// The page shown at launch.
-    start: Feed = .New
     /// 0 to 100.
     volume: u64 = 100
     /// Seconds the arrow keys move.
@@ -60,7 +58,7 @@ fn Feed.name(f: Feed) -> str {
     }
 }
 
-/// The pages that have a name of their own, for the settings file and for `reel show`.
+/// The pages that have a name of their own, for `reel show`.
 const PAGE_NAMES: str = "new, home, continue, history, later, liked or playlists"
 
 /// Bad keys and values are named in `problems`; the rest of the file still counts.
@@ -70,10 +68,6 @@ fn read_settings(text: str) -> Settings {
     if doc is .Table { entries } {
         for e in entries {
             match e.key {
-                "start" => {
-                    if doc.get_str("start") is .Some(name) && feed_named(name) is .Some(f) { s.start = f }
-                    else { s.problems.push("start must be one of ${PAGE_NAMES}") }
-                }
                 "volume" => s.volume = s.whole(doc, "volume", 0, 100, s.volume)
                 "skip" => s.skip = s.whole(doc, "skip", 1, 600, s.skip)
                 "captions" => {
@@ -106,7 +100,6 @@ fn Settings.words(mut s: Settings, doc: toml.Value, key: str, move now: str) -> 
 /// The settings in effect, as the file would say them.
 fn Settings.text(s: Settings) -> str {
     """
-start = ${quoted(s.start.name())}
 volume = ${s.volume}
 skip = ${s.skip}
 captions = ${s.captions}
@@ -119,15 +112,15 @@ country = ${quoted(s.country)}
 }
 
 test "settings read back what they print" {
-    let s = read_settings("start = \"history\"\nvolume = 40 # quiet\nmax_height = 720\n")
+    let s = read_settings("volume = 40 # quiet\nmax_height = 720\n")
     assert !s.captions && read_settings("captions = true").captions && read_settings("captions = 1").problems.len() == 1
-    assert s.start is .History && s.volume == 40 && s.max_height == 720 && s.skip == 10 && s.problems.is_empty()
+    assert s.volume == 40 && s.max_height == 720 && s.skip == 10 && s.problems.is_empty()
     assert read_settings(s.text()).text() == s.text()
 }
 
 test "a bad line is named and the others still count" {
-    let s = read_settings("volume = 400\nskip = 5\ncolour = 1\nstart = \"search\"\n")
-    assert s.volume == 100 && s.skip == 5 && s.start is .New
-    assert s.problems == ["volume must be a whole number from 0 to 100", "colour is not a setting", "start must be one of ${PAGE_NAMES}"]
+    let s = read_settings("volume = 400\nskip = 5\ncolour = 1\n")
+    assert s.volume == 100 && s.skip == 5
+    assert s.problems == ["volume must be a whole number from 0 to 100", "colour is not a setting"]
     assert read_settings("volume = = 3").problems.len() == 1
 }
