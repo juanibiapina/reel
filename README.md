@@ -9,15 +9,16 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
 - **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
+- **Look around while it plays:** going back, or to any page, leaves the video playing in a bar under the lists. Click the bar to return to it.
 - **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is.
 
 | Key | Does |
 |---|---|
-| Space, or a click | play or pause |
+| Space, or a click on the picture | play or pause |
 | F, or a double click | full screen, and back |
 | I | the panel beside the video, and away again |
 | ← → | back or on by `skip` seconds |
-| Esc | leave full screen, then the panel, then the video, then the page |
+| Esc | leave full screen, then the panel, then the video, which plays on, then the page |
 | ⌘1 to ⌘7 | New, For You and the library, in the order of the side |
 | ⌘F, ⌘R | search, and ask YouTube again |
 
@@ -63,6 +64,7 @@ reel --parse answer.json           # the videos in a saved answer
 | `browse.blood`, `watch.blood` | the two screens |
 | `library.blood` | your subscriptions, what is new from each, and how a page is laid out |
 | `beside.blood`, `details.blood` | the panel beside the video, and what YouTube knows of it |
+| `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
 | `youtube.blood`, `account.blood` | the lists: YouTube's TV API and its sign in |
 | `work.blood` | the worker threads |

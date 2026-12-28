@@ -32,7 +32,7 @@ struct Beside {
     /// The comment being answered.
     answering: Option<Comment> = .None
     posting: bool = false
-    /// Whether the keyboard is in the field, so keys are words and not commands.
+    /// Whether the keyboard is in a field, here or in the search, so keys are words and not commands.
     writing: bool = false
     /// What went wrong or right with the last thing asked for.
     note: str = ""
@@ -48,6 +48,7 @@ fn panel_rect(s: App) -> Rect {
 
 /// The picture's place, on its way between the whole window and what the panel leaves of it.
 fn picture_rect(s: App) -> Rect {
+    if s.aside { return player_picture(s) }
     let whole = Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }.fit(s.play.aspect)
     let t = s.beside.slide.sample(s.now).x
     if t <= 0.0 { return whole }
@@ -56,7 +57,7 @@ fn picture_rect(s: App) -> Rect {
     whole.mix(left.fit(s.play.aspect), t)
 }
 
-fn App.see_writing(mut s: App, keyboard: ui.Id) { s.beside.writing = if s.video is .Some(v) { keyboard == draft_field(v.id) } else { false } }
+fn App.see_writing(mut s: App, keyboard: ui.Id) { s.beside.writing = keyboard == search_field() || (if s.video is .Some(v) { keyboard == draft_field(v.id) } else { false }) }
 
 fn App.show_panel(mut s: App, on: bool) {
     if s.beside.open == on { return }
@@ -518,7 +519,7 @@ test "escape closes the panel before the video" {
     provide { Av } {
         let once = beside_after([.Key { key: .Escape }])
         assert !once.beside.open && once.video.is_some()
-        assert beside_after([.Key { key: .Escape }, .Key { key: .Escape }]).video.is_none()
+        assert beside_after([.Key { key: .Escape }, .Key { key: .Escape }]).aside
     }
 }
 

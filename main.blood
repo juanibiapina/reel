@@ -15,7 +15,10 @@ enum Msg {
     Newest(bool), MoreComments, LikeComment(str), Unfold(str), Draft(str), Post, LeaveField
     /// The comment to reply to, or `""` for none.
     Answer(str)
-    /// Escape: out of full screen first, then the panel, then the video, then to the page before.
+    /// The open video back in the whole window, and the end of it.
+    Watch, Stop
+    /// Escape: out of full screen first, then the panel, then from the video to the page it plays under,
+    /// then to the page before.
     Back
 }
 
@@ -69,6 +72,10 @@ struct App {
     signed_in: bool = false
     // Watching
     video: Option<Video> = .None
+    /// The video plays on in the player bar, under the pages.
+    aside: bool = false
+    /// Why the open video won't play.
+    refusal: str = ""
     stage: Stage = Stage {}
     beside: Beside = Beside {}
     tapped_ns: u64 = 0
@@ -90,7 +97,7 @@ fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
     match win {
         .Main => {
-            let watching = s.video.is_some()
+            let watching = s.watching()
             let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if watching { 0x000000 } else { 0x0e0e10 }, 1.0)) })
             v.stack("root", ui.Box { h: .Fill, style: bg }) { mut v => if watching { watch(mut v, s) } else { browse(mut v, s) } }
         }
@@ -120,7 +127,7 @@ fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     sh.fd(s.tick_fd, .Tick)
     // The display's own clock stops while it sleeps, and the video may not.
     if s.play.playing { sh.every("pulse", std.time.seconds(1), .Tick) }
-    if s.signed_in && s.video.is_none() { sh.every("unattended", std.time.seconds(60), .Unattended) }
+    if s.signed_in && !s.watching() { sh.every("unattended", std.time.seconds(60), .Unattended) }
     if s.control_fd >= 0 { sh.fd(s.control_fd, .Called) }
 }
 
@@ -160,11 +167,21 @@ fn App.mark(mut s: App) {
     }
 }
 
+/// Whether the open video has the window, and not just the player bar.
+fn App.watching(s: App) -> bool { s.video.is_some() && !s.aside }
+
+/// Makes way for a page. The video plays on in the player bar.
+fn App.step_aside(mut s: App) needs { Av } {
+    if s.stage.full { s.flip() }
+    s.aside = s.video.is_some()
+}
+
 fn App.close_video(mut s: App) needs { Av } {
     s.mark()
     Av.close()
     s.video = .None
-    s.trouble = ""
+    s.aside = false
+    s.refusal = ""
     s.play = Playback {}
     s.beside = Beside {}
 }
@@ -174,6 +191,12 @@ fn App.go_to(mut s: App, t: f64) needs { Av } {
     Av.seek(to)
     s.play.time = to
     s.mark()
+}
+
+/// Plays from where the video is, or once more when it is over.
+fn App.play_on(mut s: App) needs { Av } {
+    if s.play.over { s.go_to(0.0) }
+    s.play.ask(true)
 }
 
 fn App.flip(mut s: App) needs { Av } { s.stage.toggle(s.now, s.settings.full_open, s.settings.full_close) }
@@ -194,23 +217,23 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Resized { w, h } => { s.size.w = w; s.size.h = h; s.want_pictures() }
         .Quit => { s.mark(); cmds.quit() }
         .Show(feed) => {
-            if s.video.is_some() { s.close_video() }
+            s.step_aside()
             if !(feed is .Search && s.query.trim().is_empty()) { s.visit(feed) }
         }
         .Visit(feed, place) => {
-            if s.video.is_some() { s.close_video() }
+            s.step_aside()
             s.visit(feed, place)
         }
         .Dismiss(id) => s.dismiss(id)
         .UndoDismiss => s.undo_dismiss()
-        .Find => cmds.focus(ui.key("root").child("browse").child("side").child("find").child("search"))
+        .Find => cmds.focus(search_field())
         .Refresh => { s.refresh_library(); let feed = s.feed; let place = s.place.clone(); s.load(feed, place) }
         .Unattended => { if std.perf.now_ns() - s.library_ns > UNATTENDED_NS { s.refresh_library() } }
         .Subscribe(on) => {
-            let place = if s.beside.details is .Some(d) { Place { id: d.channel.id.clone(), title: d.channel.name.clone() } } else { s.place.clone() }
+            let place = if s.watching() && s.beside.details is .Some(d) { Place { id: d.channel.id.clone(), title: d.channel.name.clone() } } else { s.place.clone() }
             s.jobs.push(.Subscribe { place, on, locale: s.locale() })
         }
-        .Panel => { let on = !s.beside.open; s.show_panel(on) }
+        .Panel => { let on = s.aside || !s.beside.open; s.aside = false; s.show_panel(on) }
         .Tab(tab) => { s.beside.tab = tab; s.need_tab() }
         .Rate(to) => s.rate(to)
         .CopyLink => if s.video is .Some(video) { Av.copy("https://youtu.be/${video.id}"); s.beside.note = "Link copied." }
@@ -240,15 +263,20 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             if s.beside.answering.is_some() && s.video is .Some(video) { cmds.focus(draft_field(video.id)) }
         }
         .Query(text) => s.query = text
-        .Search(text) => { if s.video.is_some() { s.close_video() }; s.query = text; s.visit(.Search) }
+        .Search(text) => { s.step_aside(); s.query = text; s.visit(.Search) }
         .SignIn => {
-            if s.video.is_some() { s.close_video() }
+            s.step_aside()
             s.trouble = ""
             s.asking = true
             if s.code.is_empty() { s.jobs.push(.SignIn) } else { Av.browser(s.code_url) }
         }
         .SignOut => { s.jobs.push(.SignOut); s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.forget_library(); s.load(.Home) }
         .Open(video) => {
+            if s.on_screen(video.id) && s.refusal.is_empty() {
+                s.aside = false
+                if !s.play.playing { s.play_on() }
+                return
+            }
             // From one video to the next the panel stays as it was.
             let open = s.video.is_some() && s.beside.open
             let tab = s.beside.tab
@@ -258,13 +286,12 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.marked_at = s.marks.start_of(video)
             Av.open(video.id, s.marked_at)
             s.play = Playback { playing: true, asked_ns: std.perf.now_ns() }
-            s.trouble = ""
             s.watched.insert(video.id.clone(), std.num.max(s.progress(video), 1))
             s.video = .Some(video)
             s.arrange()
         }
         .TogglePlay => {
-            if s.play.over { s.go_to(0.0); s.play.ask(true) } else { s.play.ask(!s.play.playing) }
+            if s.play.playing && !s.play.over { s.play.ask(false) } else { s.play_on() }
             s.mark()
         }
         // One click on the picture pauses or plays, two are full screen. A click waits a moment for the
@@ -285,10 +312,12 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         }
         .TapAlone(at) => { if s.tap_waits && s.tapped_ns == at { s.tap_waits = false; cmds.send(.TogglePlay) } }
         .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
+        .Watch => s.aside = false
+        .Stop => { if s.stage.full { s.flip() }; s.close_video() }
         .Back => {
             if s.stage.full { s.flip() }
-            else if s.beside.open { s.show_panel(false) }
-            else if s.video.is_some() { s.close_video() }
+            else if s.watching() && s.beside.open { s.show_panel(false) }
+            else if s.watching() { s.step_aside() }
             else {
                 let step = s.trail.pop() catch { _ => return }
                 if step.feed is .Search { s.query = step.query.clone(); s.shown_query = step.query.clone() }
@@ -409,16 +438,16 @@ fn saved_account(home: str) -> Option<Saved> needs { std.sys.Fs } {
 fn App.follow(mut s: App) needs { Av } {
     let before = s.play
     s.play.refresh()
-    if s.play.must_sign_in && s.trouble.is_empty() {
+    if s.play.must_sign_in && s.refusal.is_empty() {
         // The page has its own login, apart from the one for the lists.
         if s.video is .Some(video) && Av.web_signin() == 1 { Av.open(video.id, s.marked_at) }
-        else { s.trouble = "YouTube wants you to sign in before it plays this." }
+        else { s.refusal = "YouTube wants you to sign in before it plays this." }
     }
-    if s.play.questioned && s.trouble.is_empty() {
+    if s.play.questioned && s.refusal.is_empty() {
         if s.video is .Some(video) && Av.web_check() == 1 { Av.open(video.id, s.marked_at) }
-        else { s.trouble = "Google wants to check that you're a person before YouTube plays this." }
+        else { s.refusal = "Google wants to check that you're a person before YouTube plays this." }
     }
-    if s.play.refused && s.trouble.is_empty() { s.trouble = page_words(2) }
+    if s.play.refused && s.refusal.is_empty() { s.refusal = page_words(2) }
     if s.play.seen && s.video is .Some(video) && video.title.is_empty() {
         s.video = .Some(Video { title: page_words(0), channel: page_words(1), ..video.clone() })
     }
@@ -584,7 +613,42 @@ test "the keys work, also after a click on the picture" {
         assert c.play.time == 60.0
         let d = open_app()
         after(mut d, 500.0, 300.0, .Escape)
-        assert d.video.is_none()
+        assert d.aside && d.play.playing
+    }
+}
+
+test "a video plays on under the pages until it is stopped" {
+    provide { Av } {
+        let s = open_app()
+        s.signed_in = true
+        let bar = s.size.h - PLAYER * 0.5
+        after(mut s, 500.0, 300.0, .Escape)
+        after(mut s, 80.0, 94.0, .Escape)
+        assert s.aside && s.play.playing && s.feed is .New
+        // Space is for the video also after a click in the side.
+        after(mut s, 80.0, 94.0, .Space)
+        assert s.feed is .Home && s.aside && !s.play.playing
+        after(mut s, 300.0, bar, .Right)
+        assert !s.aside && s.play.time == 60.0
+        let _ = told(mut s, .Show(.History))
+        assert s.aside
+        let _ = told(mut s, .TogglePlay)
+        assert told(mut s, .Open(Video { id: "dQw4w9WgXcQ" })) == 0
+        assert !s.aside && s.play.playing && s.play.time == 60.0
+        let _ = told(mut s, .Back)
+        after(mut s, s.size.w - 30.0, bar, .Space)
+        assert s.video.is_none() && !s.aside
+    }
+}
+
+test "on a channel's page subscribing is to that channel, whatever plays" {
+    provide { Av } {
+        let s = open_app()
+        s.beside.details = .Some(Details { id: "dQw4w9WgXcQ", channel: Channel { id: "UCr", name: "Rick" } })
+        let _ = told(mut s, .Visit(.Channel, Place { id: "UCa", title: "Ann" }))
+        s.jobs.clear()
+        let _ = told(mut s, .Subscribe(true))
+        assert s.jobs[0] is .Subscribe { place, .. } && place.id == "UCa"
     }
 }
 

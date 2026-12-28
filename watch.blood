@@ -21,8 +21,8 @@ fn picture(mut v: ui.View<Msg>, s: App, r: Rect) {
                     v.image("poster", ui.Size { w: r.w, h: r.h }, image)
                     v.shared(video.id)
                 }
-                if s.trouble.is_empty() { v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 28.0, ink(0.9)) } }
-                else { note(mut v, "", s.trouble) }
+                if s.refusal.is_empty() { v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 28.0, ink(0.9)) } }
+                else { note(mut v, "", s.refusal) }
             }
         }
     }

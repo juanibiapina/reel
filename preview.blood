@@ -44,8 +44,14 @@ fn library_now(home: str, token: str) -> Library needs { Net } fails { Trouble }
     library
 }
 
-fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, place: Place, query: str = "", width: f32 = 1120.0) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
+fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, place: Place, query: str = "", width: f32 = 1120.0, playing: bool = false) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
     let s = App { tick_fd: Av.tick_fd(), signed_in: true, query: query.clone(), opens_at: Rect { w: width, h: 700.0 }, size: Rect { w: width, h: 700.0 }, channels: library.channels.clone() }
+    if playing {
+        s.video = .Some(Video { id: SPECIMEN.clone(), title: "A video that plays on while you look around", channel: "Somebody" })
+        s.play = Playback { playing: true, time: 1352.0, duration: 2563.0 }
+        s.aside = true
+        s.wanted.push(SPECIMEN.clone())
+    }
     s.remember(library.history)
     s.library_ns = std.perf.now_ns()
     s.load(feed, place)
@@ -91,6 +97,8 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.S
         let c = library.channels[0].clone()
         shoot_page(dir, library, token, "new", .New, Place {})
         shoot_page(dir, library, token, "new-narrow", .New, Place {}, "", 620.0)
+        shoot_page(dir, library, token, "playing", .New, Place {}, "", 1120.0, true)
+        shoot_page(dir, library, token, "playing-narrow", .New, Place {}, "", 620.0, true)
         shoot_page(dir, library, token, "home", .Home, Place {})
         shoot_page(dir, library, token, "continue", .Continue, Place {})
         shoot_page(dir, library, token, "playlists", .Playlists, Place {})

@@ -352,15 +352,20 @@ fn page(mut v: ui.View<Msg>, s: App) {
 /// The places in the side, in its order, for command and a digit.
 const PLACES: [Feed; 7] = [.New, .Home, .Continue, .History, .Later, .Liked, .Playlists]
 
+fn search_field() -> ui.Id { ui.key("root").child("browse").child("side").child("find").child("search") }
+
 fn browse(mut v: ui.View<Msg>, s: App) {
     for i in 0..PLACES.len() { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { cmd: true }, .Show(PLACES[i])) }
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
     v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
     v.key(.Escape, ui.Mods {}, .Back)
-    v.row("browse", ui.Box { h: .Fill }) { mut v =>
+    // A search has spaces in it.
+    if s.aside && !s.beside.writing { v.key(.Space, ui.Mods {}, .TogglePlay) }
+    v.row("browse", ui.Box { h: if s.aside { .Fixed((s.size.h - PLAYER).max(1.0)) } else { .Fill } }) { mut v =>
         side_bar(mut v, s)
         v.col("page", ui.Box { h: .Fill }) { mut v => page(mut v, s) }
     }
+    if s.aside { player(mut v, s) }
 }
 
 test "the grid fits as many cards as there is room for" {
@@ -372,18 +377,20 @@ fn clicked(x: f32, y: f32) -> App needs { Av } { after_inputs([.Down { x, y }, .
 fn pressed(ch: u32) -> ui.Input { .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } } }
 
 /// The app after someone has done these things in its window.
-fn after_inputs(inputs: Vec<ui.Input>) -> App needs { Av } {
+fn after_inputs(inputs: Vec<ui.Input>, playing: bool = false) -> App needs { Av } {
     let s = App {
         tick_fd: 0, signed_in: true, feed: .History
         channels: [Channel { id: "UCa", name: "Ann" }]
         videos: [Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick", channel_id: "UCr", detail: "3 views" }]
     }
+    if playing { s.video = .Some(Video { id: "XqEgo0AYT_s" }); s.aside = true; s.play.playing = true }
     s.arrange()
     let w = ui.Scene.open<Msg>(512, s.size.w, s.size.h)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
     for ev in inputs {
         w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        s.see_writing(w.focused())
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
     }
     s
@@ -408,5 +415,9 @@ test "the keyboard goes to a page and back, and to the search" {
         assert after_inputs([pressed('2'), .Key { key: .Escape }]).feed is .History
         let s = after_inputs([pressed('f'), .Commit { text: "hermits" }, .Key { key: .Enter }])
         assert s.feed is .Search && s.shown_query == "hermits"
+        // A space in the search is no command to the video.
+        let typed = after_inputs([pressed('f'), .Commit { text: "tiny" }, .Key { key: .Space }], true)
+        assert typed.play.playing && typed.query.starts_with("tiny")
+        assert !after_inputs([.Key { key: .Space }], true).play.playing
     }
 }

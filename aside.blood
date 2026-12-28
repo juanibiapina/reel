@@ -1,0 +1,59 @@
+/// While you look around: the open video plays on in a bar under the pages.
+namespace reel
+
+const PLAYER: f32 = 72.0
+const PLAYER_LINE: f32 = 3.0
+const PLAYER_PAD: f32 = 10.0
+/// The room for the picture at the left end.
+const PLAYER_PICTURE: f32 = 96.0
+
+/// The picture's place in the bar.
+fn player_picture(s: App) -> Rect {
+    Rect { x: PLAYER_PAD, y: s.size.h - PLAYER + PLAYER_LINE + 7.5, w: PLAYER_PICTURE, h: 54.0 }.fit(s.play.aspect)
+}
+
+fn player(mut v: ui.View<Msg>, s: App) {
+    let .Some(video) = s.video else { return }
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1d1d21, 1.0)) })
+    let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.02)), pressed_bg: .Some(ink(0.04)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let track = v.style(ui.Style { bg: .Some(ink(0.18)) })
+    let done = v.style(ui.Style { bg: .Some(ink(0.92)) })
+    let name = text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.95)
+    let quiet = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)
+    let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+    let part = if s.play.duration > 0.0 { (s.play.time / s.play.duration).to_f32().min(1.0) } else { 0.0 }
+    let time = "${clock(s.play.time)} / ${clock(s.play.duration)}"
+    let timed = v.measure_text(time, ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)) + 2.0
+    // What the picture, the time, two buttons and the gaps leave for the words.
+    let room = s.size.w - 2.0 * PLAYER_PAD - PLAYER_PICTURE - timed - 2.0 * 36.0 - 4.0 * 14.0
+    v.stack("player", at(Rect { y: s.size.h - PLAYER })) { mut v =>
+        v.stack("ground", ui.Box { h: .Fixed(PLAYER), style: ground }) { mut v =>
+            v.button_box("watch", "Back to ${video.title}", .Fill, .Fill, hit, .Watch)
+            v.row("row", ui.Box { h: .Fill, align: .Center, gap: 14.0, pad: ui.Insets { left: PLAYER_PAD * 2.0 + PLAYER_PICTURE + 4.0, top: PLAYER_LINE, right: PLAYER_PAD, bottom: 0.0, specified: true } }) { mut v =>
+                v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                    v.decorative()
+                    let title = fitted(mut v, video.title, 13.0, ui.FACE_MEDIUM, room)
+                    let about = fitted(mut v, if s.refusal.is_empty() { video.channel } else { s.refusal }, 12.0, ui.FACE_REGULAR, room)
+                    v.text_box("title", title, .Fill, .Hug, name)
+                    v.text_box("about", about, .Fill, .Hug, quiet)
+                }
+                v.text_box("time", time, .Fixed(timed), .Hug, digits)
+                let on = s.play.playing
+                icon_button(mut v, "play", if on { "Pause" } else { "Play" }, if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
+                icon_button(mut v, "stop", "Stop", "xmark", .Stop)
+            }
+            v.row("track", ui.Box { h: .Fixed(PLAYER_LINE), style: track }) { mut v =>
+                v.decorative()
+                v.rect("done", ui.Box { w: .Fixed(s.size.w * part), h: .Fill, style: done })
+            }
+        }
+    }
+    // Its thumbnail until the first picture. The page's picture lies on top.
+    if !s.play.seen && s.thumbs.get_cloned(video.id) is .Some(image) {
+        let r = player_picture(s)
+        v.stack("poster", at(r)) { mut v =>
+            v.decorative()
+            v.image("image", ui.Size { w: r.w, h: r.h }, image)
+        }
+    }
+}

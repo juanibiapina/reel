@@ -20,7 +20,8 @@ reel controls the reel app, and opens it when it isn't running.
   reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
   reel seen NAME|all        take a channel, or all of them, off New until its next video
-  reel back                 leave full screen, then the video, then the page
+  reel back                 leave full screen, then the panel, then the video, which plays on, then the page
+  reel stop                 the video
   reel status [--json]
   reel signin | signout
   reel settings             the settings in effect, and what is wrong with the file
@@ -55,7 +56,7 @@ fn status_of(s: App) -> Status {
     for x in s.sections { count += x.videos.len() }
     Status {
         state: if s.video.is_none() { if s.loading { "loading" } else { "browsing" } }
-            else if !s.trouble.is_empty() { "failed" }
+            else if !s.refusal.is_empty() { "failed" }
             else if !s.play.seen { "loading" }
             else if s.play.playing { "playing" } else { "paused" }
         page: s.feed.name()
@@ -63,7 +64,7 @@ fn status_of(s: App) -> Status {
         id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
         time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
         full: s.stage.full, volume: s.volume, frames: s.play.frames, lines: s.play.lines
-        signed_in: s.signed_in, code: s.code.clone(), trouble: s.trouble.clone()
+        signed_in: s.signed_in, code: s.code.clone(), trouble: if s.refusal.is_empty() { s.trouble.clone() } else { s.refusal.clone() }
     }
 }
 
@@ -151,7 +152,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "seek" => if !watching { idle } else { match seek_target(rest, s.play.time) { .Some(t) => .Do(.GoTo(t)), .None => .No("Seek to a time such as 1:23, or by +30 or -30.") } }
         "full" => if !watching { idle } else if (rest == "on" && s.stage.full) || (rest == "off" && !s.stage.full) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.ToggleFull) } else { .No("Full screen is on or off.") }
-        "panel" => if !watching { idle } else if (rest == "on" && s.beside.open) || (rest == "off" && !s.beside.open) { .Say("") }
+        "panel" => if !watching { idle } else if (rest == "on" && s.beside.open && !s.aside) || (rest == "off" && (s.aside || !s.beside.open)) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Panel) } else { .No("The panel is on or off.") }
         "like" => {
             let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
@@ -170,7 +171,8 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             if n > 100 { .No("Volume goes from 0 to 100.") } else { .Do(.Volume(n)) }
         }
         "seen" => if rest == "all" { .Do(.Dismiss("")) } else { match channel_named(s, rest.trim()) { .Some(place) => .Do(.Dismiss(place.id.clone())), .None => .No("Say which channel, or all. reel channels lists them.") } }
-        "back" => if watching || !s.trail.is_empty() { .Do(.Back) } else { .No("There is nothing to go back to.") }
+        "stop" => if watching { .Do(.Stop) } else { idle }
+        "back" => if s.watching() || s.stage.full || !s.trail.is_empty() { .Do(.Back) } else { .No("There is nothing to go back to.") }
         "signin" => .Do(.SignIn)
         "signout" => .Do(.SignOut)
         "reload" => .Do(.Reload)
@@ -241,7 +243,7 @@ test "seeking takes steps and times" {
 
 test "commands that need a video say so" {
     let s = App { tick_fd: 0 }
-    for verb in ["play", "pause", "toggle", "full", "back"] { assert understand(s, [verb.clone()]) is .No(_) }
+    for verb in ["play", "pause", "toggle", "full", "stop", "back"] { assert understand(s, [verb.clone()]) is .No(_) }
     assert understand(s, ["search", "two", "words"]) is .Do(.Search(q)) && q == "two words"
     assert understand(s, ["volume", "101"]) is .No(_) && understand(s, ["dance"]) is .No(_)
 }
