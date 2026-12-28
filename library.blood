@@ -194,11 +194,6 @@ fn App.arrange(mut s: App) {
                 out.push(Section { title: c.name.clone(), note: s.news_of(c), channel_id: c.id.clone(), videos: c.uploads.slice(0, s.fresh(c)) })
             }
         }
-        .Continue => {
-            let left: Vec<Video> = []
-            for v in s.history { if v.watched > BARELY && v.watched < DONE { left.push(v.clone()) } }
-            out.push(Section { videos: left })
-        }
         .Channel => {
             let known = find_channel(s.channels, s.place.id)
             let n: u64 = if known is .Some(c) { std.num.min(s.fresh(c), s.videos.len()) } else { 0 }
@@ -320,10 +315,6 @@ fn with_channel(channels: Vec<Channel>, c: Channel, on: bool) -> Vec<Channel> {
     for x in channels { if x.id != c.id { out.push(x.clone()) } }
     out
 }
-
-/// YouTube says 10 for anything from a glance up, and people leave before the credits.
-const BARELY: u64 = 10
-const DONE: u64 = 95
 
 fn upload(id: str, watched: u64, detail: str) -> Video { Video { id: id.clone(), title: "T${id}", watched, detail: detail.clone() } }
 

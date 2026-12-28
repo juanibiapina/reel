@@ -137,7 +137,7 @@ fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
 
 fn App.locale(s: App) -> Locale { Locale { language: s.settings.language.clone(), country: s.settings.country.clone() } }
 
-/// Pages made of what is already known show at once; the others ask YouTube.
+/// New is made of what is already known, so it shows at once; the others ask YouTube.
 fn App.load(mut s: App, feed: Feed, place: Place = Place {}) {
     if feed != s.feed || place != s.place { s.before = .None }
     s.feed = feed
@@ -146,9 +146,8 @@ fn App.load(mut s: App, feed: Feed, place: Place = Place {}) {
     s.trouble = ""
     s.asking = false
     s.videos.clear()
-    let known = feed is .New || feed is .Continue
-    s.loading = !known
-    if !known { s.jobs.push(.Load { turn: s.turn, feed, place: place.clone(), query: s.query.clone(), locale: s.locale() }) }
+    s.loading = !(feed is .New)
+    if s.loading { s.jobs.push(.Load { turn: s.turn, feed, place: place.clone(), query: s.query.clone(), locale: s.locale() }) }
     else if std.perf.now_ns() - s.library_ns > STALE_NS { s.refresh_library() }
     s.arrange()
 }
@@ -423,7 +422,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
             s.reading = false
             s.library_ns = 0
             if trouble is .SignedOut { s.signed_in = false }
-            if s.channels.is_empty() && (s.feed is .New || s.feed is .Continue) { s.trouble = trouble.text() }
+            if s.channels.is_empty() && s.feed is .New { s.trouble = trouble.text() }
         }
         .Code { shown, url } => { s.code = shown; s.code_url = url.clone(); Av.browser(url) }
         .SignedIn { saved } => {
