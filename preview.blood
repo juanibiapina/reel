@@ -44,8 +44,8 @@ fn library_now(home: str, token: str) -> Library needs { Net } fails { Trouble }
     library
 }
 
-fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, place: Place, query: str = "", width: f32 = 1120.0, playing: bool = false) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
-    let s = App { tick_fd: Av.tick_fd(), signed_in: true, query: query.clone(), opens_at: Rect { w: width, h: 700.0 }, size: Rect { w: width, h: 700.0 }, channels: library.channels.clone() }
+fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, place: Place, query: str = "", width: f32 = 1120.0, playing: bool = false, pinned: Vec<Place> = []) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
+    let s = App { tick_fd: Av.tick_fd(), signed_in: true, marks: Marks { pinned: pinned.clone() }, query: query.clone(), opens_at: Rect { w: width, h: 700.0 }, size: Rect { w: width, h: 700.0 }, channels: library.channels.clone() }
     if playing {
         s.video = .Some(Video { id: SPECIMEN.clone(), title: "A video that plays on while you look around", channel: "Somebody" })
         s.play = Playback { playing: true, time: 1352.0, duration: 2563.0 }
@@ -101,6 +101,9 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.S
         shoot_page(dir, library, token, "playing-narrow", .New, Place {}, "", 620.0, true)
         shoot_page(dir, library, token, "home", .Home, Place {})
         shoot_page(dir, library, token, "playlists", .Playlists, Place {})
+        let liked = Place { id: "LL", title: "Liked videos" }
+        shoot_page(dir, library, token, "pinned", .Playlist, liked, "", 1120.0, false, [liked.clone()])
+        shoot_page(dir, library, token, "pinned-narrow", .Playlist, liked, "", 620.0, false, [liked.clone()])
         shoot_page(dir, library, token, "channel", .Channel, Place { id: c.id.clone(), title: c.name.clone() })
     }
     shoot_watch(dir, token, "watch", .None, 1120.0)

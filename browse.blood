@@ -93,7 +93,7 @@ fn side_row(mut v: ui.View<Msg>, s: App, key: str, label: str, count: u64, here:
 }
 
 fn place_row(mut v: ui.View<Msg>, s: App, label: str, symbol: str, feed: Feed, count: u64) {
-    let here = s.feed == feed || (feed is .Playlists && s.feed is .Playlist)
+    let here = s.feed == feed || (feed is .Playlists && s.feed is .Playlist && !s.marks.is_pinned(s.place.id))
     let mark = v.style(ui.Style { color: .Some(ink(if here || count > 0 { 0.95 } else { 0.62 })) })
     side_row(mut v, s, feed.name(), label, count, here, count > 0, .Show(feed)) { mut v => v.icon_styled("symbol", symbol, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec {}, mark) }
 }
@@ -126,6 +126,10 @@ fn side_bar(mut v: ui.View<Msg>, s: App) {
             place_row(mut v, s, "History", "clock.arrow.circlepath", .History, 0)
             place_row(mut v, s, "Watch Later", "clock", .Later, 0)
             place_row(mut v, s, "Playlists", "list.bullet", .Playlists, 0)
+            if !s.marks.pinned.is_empty() { side_heading(mut v, s, "pinned", "Pinned") }
+            for p in s.marks.pinned {
+                side_row(mut v, s, p.id, p.title, 0, s.feed is .Playlist && s.place.id == p.id, false, .Visit(.Playlist, p.clone())) { mut v => avatar(mut v, s, Channel { id: p.id.clone(), name: p.title.clone() }, 20.0) }
+            }
             if !s.channels.is_empty() { side_heading(mut v, s, "subscriptions", "Subscriptions") }
             for c in s.channels {
                 let n = s.fresh(c)
@@ -225,7 +229,7 @@ fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
     let own = s.feed is .Channel
     let news = own && s.fresh(c) > 0
     let undo = (own || s.feed is .New) && s.before.is_some()
-    let room = w - 2.0 * EDGE - (if own { 190.0 } else if s.feed is .New { 105.0 } else { 0.0 }) - (if news { 95.0 } else { 0.0 }) - (if undo { 65.0 } else { 0.0 })
+    let room = w - 2.0 * EDGE - (if own { 190.0 } else if s.feed is .New { 105.0 } else { 0.0 }) - (if news { 95.0 } else { 0.0 }) - (if undo { 65.0 } else { 0.0 }) - (if s.feed is .Playlist { 75.0 } else { 0.0 })
     v.row("head", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
         if own { avatar(mut v, s, c, 48.0) }
         v.col("words", ui.Box { gap: 3.0 }) { mut v =>
@@ -237,6 +241,10 @@ fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
         if undo { word_button(mut v, "undo", "Undo", .UndoDismiss) }
         if s.feed is .New && !s.sections.is_empty() { word_button(mut v, "seen", "Mark all seen", .Dismiss("")) }
         if news { word_button(mut v, "seen", "Mark seen", .Dismiss(c.id.clone())) }
+        if s.feed is .Playlist {
+            let pinned = s.marks.is_pinned(s.place.id)
+            word_button(mut v, "pin", if pinned { "Unpin" } else { "Pin" }, .Pin(!pinned))
+        }
         if own && s.signed_in {
             subscribe_button(mut v, c.subscribed)
         }
@@ -345,13 +353,14 @@ fn page(mut v: ui.View<Msg>, s: App) {
     }
 }
 
-/// The places in the side, in its order, for command and a digit.
+/// The places in the side, in its order, for command and a digit. The pinned playlists have the digits left.
 const PLACES: [Feed; 5] = [.New, .Home, .History, .Later, .Playlists]
 
 fn search_field() -> ui.Id { ui.key("root").child("browse").child("side").child("find").child("search") }
 
 fn browse(mut v: ui.View<Msg>, s: App) {
     for i in 0..PLACES.len() { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { cmd: true }, .Show(PLACES[i])) }
+    for i in 0..std.num.min(s.marks.pinned.len(), 9 - PLACES.len()) { v.key(.Char { ch: '1' + (PLACES.len() + i).to_u32() }, ui.Mods { cmd: true }, .Visit(.Playlist, s.marks.pinned[i].clone())) }
     v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find)
     v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
     v.key(.Escape, ui.Mods {}, .Back)
@@ -402,6 +411,27 @@ test "a card opens its video, and the name on it opens the channel" {
         assert side.feed is .Channel && side.place.id == "UCa"
         let new = clicked(80.0, 63.0)
         assert new.feed is .New
+    }
+}
+
+test "a pinned playlist has a row above the subscriptions and the next key, until it is unpinned" {
+    provide { Av } {
+        let s = App { tick_fd: 0, signed_in: true, channels: [Channel { id: "UCa", name: "Ann" }] }
+        let _ = told(mut s, .Visit(.Playlist, Place { id: "PLm", title: "Music" }))
+        let _ = told(mut s, .Pin(true))
+        assert s.marked
+        let _ = told(mut s, .Show(.History))
+        // Where Ann was before the pin.
+        after(mut s, 80.0, 288.0, .Char { ch: 'x' })
+        assert s.feed is .Playlist && s.place.id == "PLm"
+        let _ = told(mut s, .Show(.History))
+        let w = ui.Scene.open<Msg>(512, s.size.w, s.size.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+        w.input_with(mut s, pressed('6'), { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        assert s.feed is .Playlist && s.place.title == "Music"
+        let _ = told(mut s, .Pin(false))
+        assert s.marks.pinned.is_empty()
     }
 }
 

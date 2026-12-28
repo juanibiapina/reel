@@ -7,7 +7,8 @@ reel controls the reel app, and opens it when it isn't running.
 
   reel open URL|ID          play a video
   reel search WORDS...      show what a search finds
-  reel show PAGE            new, home, history, later or playlists
+  reel show PAGE            new, home, history, later, playlists, or a pinned playlist by name
+  reel pin [on|off]         the playlist on the page, in the side
   reel channels             your subscriptions, one a line: how many new videos, id, name
   reel channel NAME|ID      show a channel
   reel subscribe [on|off]   to the channel on the page
@@ -85,6 +86,15 @@ fn channel_named(s: App, name: str) -> Option<Place> {
     if name.starts_with("UC") && name.len() == 24 { .Some(Place { id: name.clone() }) } else { .None }
 }
 
+/// A pinned playlist by its id, its name, or part of its name.
+fn pinned_named(s: App, name: str) -> Option<Place> {
+    if name.is_empty() { return .None }
+    for p in s.marks.pinned { if p.id == name || std.text.eq_ignore_ascii_case(p.title, name) { return .Some(p.clone()) } }
+    let part = std.text.lower(name)
+    for p in s.marks.pinned { if std.text.lower(p.title).contains(part) { return .Some(p.clone()) } }
+    .None
+}
+
 /// The video id in a link, or the id itself.
 fn video_id(s: str) -> Option<str> {
     let marks = ["v=", "youtu.be/", "/shorts/", "/live/", "/embed/"]
@@ -128,7 +138,8 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "status" => .Say(if rest == "--json" { "${std.json.encode(status_of(s))}\n" } else { status_of(s).text() })
         "open" => match video_id(rest) { .Some(id) => .Do(.Open(Video { id })), .None => .No("That isn't a YouTube link or video id.") }
         "search" => if rest.trim().is_empty() { .No("Search for what?") } else { .Do(.Search(rest)) }
-        "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => .No("Show ${PAGE_NAMES}.") }
+        "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => match pinned_named(s, rest.trim()) { .Some(place) => .Do(.Visit(.Playlist, place)), .None => .No("Show ${PAGE_NAMES}, or a playlist you pinned.") } }
+        "pin" => if !(s.feed is .Playlist) { .No("Open a playlist first.") } else if rest.is_empty() || rest == "on" { .Do(.Pin(true)) } else if rest == "off" { .Do(.Pin(false)) } else { .No("Pin is on or off.") }
         "channels" => {
             let out = ""
             for c in s.channels { out.push("${s.fresh(c)}\t${c.id}\t${c.name}\n") }

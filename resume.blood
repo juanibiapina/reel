@@ -1,5 +1,5 @@
 /// Where each video was left, so it goes on from there, which channels' news was dismissed, and how reel
-/// itself was left, for the next launch. Kept beside the account, on this Mac.
+/// itself was left, for the next launch, and the playlists pinned in the side. Kept beside the account, on this Mac.
 namespace reel
 
 const KEEP: u64 = 500
@@ -13,7 +13,21 @@ struct Dismissed { channel: str, video: str }
 
 /// Oldest first.
 @derive(std.Json)
-struct Marks { marks: Vec<Mark> = [], dismissed: Vec<Dismissed> = [] }
+struct Marks { marks: Vec<Mark> = [], dismissed: Vec<Dismissed> = [], pinned: Vec<Place> = [] }
+
+fn Marks.is_pinned(m: Marks, id: str) -> bool {
+    for x in m.pinned { if x.id == id { return true } }
+    false
+}
+
+/// A new pin goes last, so the others keep their keys.
+fn Marks.pin(mut m: Marks, playlist: Place, on: bool) {
+    if on && m.is_pinned(playlist.id) { return }
+    let kept: Vec<Place> = []
+    for x in m.pinned { if x.id != playlist.id { kept.push(x.clone()) } }
+    if on { kept.push(playlist.clone()) }
+    m.pinned = kept
+}
 
 fn Marks.dismissed_at(m: Marks, channel: str) -> str {
     for x in m.dismissed { if x.channel == channel { return x.video.clone() } }
@@ -130,9 +144,9 @@ test "a video goes on from where it was left" {
     assert m.marks.len() == 1 && m.start_of(v) == 120.0
 }
 
-test "places saved before channels could be dismissed still load" {
+test "places saved before channels could be dismissed or playlists pinned still load" {
     let m = std.json.decode<Marks>("{\"marks\":[{\"id\":\"a\",\"at\":90}]}")?
-    assert m.marks == [Mark { id: "a", at: 90 }] && m.dismissed.is_empty()
+    assert m.marks == [Mark { id: "a", at: 90 }] && m.dismissed.is_empty() && m.pinned.is_empty()
 }
 
 test "a finished video starts over" {
