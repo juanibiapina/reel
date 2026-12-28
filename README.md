@@ -9,6 +9,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
 - **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
+- **Opens the way you left it:** the same page, with the way back from it, and the same video at its place, playing or paused, in the window or in the bar.
 - **Look around while it plays:** going back, or to any page, leaves the video playing in a bar under the lists. Click the bar to return to it. After 5 seconds there it streams at 480p or less. Back in the window the best quality returns within a minute, and the sound plays on through both changes.
 - **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is.
 

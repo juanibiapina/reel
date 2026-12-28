@@ -2,7 +2,7 @@
 namespace reel
 
 extern service Av {
-    fn open(id: [u8], start: f64) = "reel_open"
+    fn open(id: [u8], start: f64, play: u64) = "reel_open"
     fn close() = "reel_close"
     fn play(on: u64) = "reel_play"
     fn volume(n: u64) = "reel_volume"

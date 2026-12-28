@@ -42,10 +42,18 @@
     Object.defineProperty(media, 'muted', { configurable: true, get: () => true, set() { mute.call(this, true); } });
     media.play = function () { mute.call(this, true); return play.call(this); };
   }
+  // A video that was left paused comes back paused. The player only loads by playing, so until its first
+  // picture it does that unheard.
+  let hushed = !!start.paused;
+  if (hushed) {
+    const media = HTMLMediaElement.prototype, play = media.play;
+    media.play = function () { if (hushed) this.muted = true; return play.call(this); };
+  }
+  const unhush = () => { hushed = false; const v = video(); if (v) v.muted = false; };
   const reel = window.__reel = {
-    volume: start.volume, most: start.most, want: true, captions: !!start.captions,
+    volume: start.volume, most: start.most, want: !start.paused, captions: !!start.captions,
     caption(on) { reel.captions = on; document.documentElement.classList.toggle('reel-captions', on); },
-    play(on) { reel.want = on; const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
+    play(on) { reel.want = on; if (on && hushed) unhush(); const v = video(); if (v) { if (on) v.play(); else v.pause(); } },
     seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); settled = true; },
   };
   // YouTube's apps for a TV can't post comments, so this does it the way this page would.
@@ -107,6 +115,7 @@
       if (off && now - loaded_at < 8000) return;
       if (v.readyState >= 3 && !v.paused && v.currentTime > start.at + 1.5) settled = true;
     }
+    if (hushed && v.readyState >= 2) { v.pause(); unhush(); }
     const size = innerWidth + 'x' + innerHeight;
     // The player picks its quality by the size it thinks it has.
     if (sized !== size) { sized = size; window.dispatchEvent(new Event('resize')); }
@@ -135,7 +144,7 @@
     if (ad && isFinite(v.duration) && v.duration > 0) { skipped++; v.muted = true; v.currentTime = v.duration; document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button')?.click(); }
     // Signed out, YouTube asks about cookies, and plays nothing until it is answered.
     if (start.silent) { document.querySelector('ytd-consent-bump-v2-lightbox button[aria-label^="Reject"]')?.click(); }
-    else if (!ad && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
+    else if (!ad && !hushed && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
     const r = p.getPlayerResponse ? p.getPlayerResponse() : null, s = (r && r.playabilityStatus) || {};
     // "Video paused. Continue watching?"
     const ask = document.querySelector('yt-confirm-dialog-renderer #confirm-button button, yt-confirm-dialog-renderer #confirm-button');

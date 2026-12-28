@@ -7,7 +7,7 @@ const PANEL_PAD: f32 = 20.0
 /// In a window narrower than this the panel goes under the picture.
 const WIDE: f32 = 860.0
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 enum Tab { Comments, Chapters, About, Related }
 
 struct Beside {

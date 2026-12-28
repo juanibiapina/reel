@@ -1,5 +1,5 @@
-/// Where each video was left, so it goes on from there, and which channels' news was dismissed.
-/// Kept beside the account, on this Mac.
+/// Where each video was left, so it goes on from there, which channels' news was dismissed, and how reel
+/// itself was left, for the next launch. Kept beside the account, on this Mac.
 namespace reel
 
 const KEEP: u64 = 500
@@ -37,6 +37,48 @@ fn load_marks(home: str) -> Marks needs { std.sys.Fs } {
     }
 }
 
+/// What was on screen: the page with the way back from it, and the open video.
+@derive(Eq, Show, std.Json)
+struct Left {
+    page: Step
+    trail: Vec<Step> = []
+    video: Option<Video> = .None
+    at: u64 = 0
+    playing: bool = false
+    aside: bool = false
+    panel: bool = false
+    tab: Tab = .Comments
+}
+
+fn left_path(home: str) -> str { "${home}/Library/Application Support/reel/left.json" }
+
+fn load_left(home: str) -> Option<Left> needs { std.sys.Fs } {
+    try { Option<Left>.Some(std.json.decode<Left>(std.sys.Fs.read_text(left_path(home))?)?) } catch {
+        std.sys.IoError { .. } => Option<Left>.None
+        std.Malformed { .. } => Option<Left>.None
+        std.json.Bad { .. } => Option<Left>.None
+    }
+}
+
+fn App.left(s: App) -> Left {
+    Left {
+        page: s.step(), trail: s.trail.clone(), video: s.video.clone()
+        at: if s.play.over { 0 } else { s.marked_at.to_u64() }
+        playing: s.play.playing, aside: s.aside, panel: s.beside.open, tab: s.beside.tab
+    }
+}
+
+fn App.return_to(mut s: App, left: Left) needs { Av } {
+    s.trail = left.trail.clone()
+    if s.signed_in { s.show_step(left.page) }
+    if left.video is .Some(video) {
+        s.aside = left.aside
+        s.beside.open = left.panel
+        s.beside.tab = left.tab
+        s.open_video(video, left.at.to_f64(), left.playing)
+    }
+}
+
 /// Near either end there is nothing to go on from.
 fn worth_keeping(at: f64, length: f64) -> bool { at >= 5.0 && (length <= 0.0 || at < length - (length * 0.03).min(20.0).max(3.0)) }
 
@@ -53,6 +95,29 @@ fn Marks.start_of(m: Marks, video: Video) -> f64 {
     let length = seek_target(video.length, 0.0) ?? 0.0
     let at = length * video.watched.to_f64() / 100.0
     if length > 0.0 && worth_keeping(at, length) { at } else { 0.0 }
+}
+
+test "reel comes back the way it was left" {
+    provide { Av } {
+        let s = open_app()
+        s.signed_in = true
+        s.query = "hermits"
+        let _ = told(mut s, .Show(.Search))
+        let _ = told(mut s, .Visit(.Channel, Place { id: "UCa", title: "Ann" }))
+        let _ = told(mut s, .Panel)
+        let _ = told(mut s, .TogglePlay)
+        let left = std.json.decode<Left>(std.json.encode(s.left()))?
+        let next = App { tick_fd: 0, signed_in: true }
+        next.return_to(left)
+        assert next.left() == s.left()
+        assert next.watching() && !next.play.playing && next.beside.open && next.marked_at == 50.0
+        // The way back is still there, with what was searched for.
+        let _ = told(mut next, .Show(.New))
+        assert next.aside
+        let _ = told(mut next, .Back)
+        let _ = told(mut next, .Back)
+        assert next.feed is .Search && next.shown_query == "hermits"
+    }
 }
 
 test "a video goes on from where it was left" {

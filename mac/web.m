@@ -205,7 +205,7 @@ static void make_page(void) {
     [surface addSubview:page];
 }
 
-void reel_open(const uint8_t *id_, size_t len, double start) {
+void reel_open(const uint8_t *id_, size_t len, double start, uint64_t play) {
     @autoreleasepool {
         make_page();
         wanted = [[NSString alloc] initWithBytes:id_ length:len encoding:NSUTF8StringEncoding];
@@ -213,7 +213,7 @@ void reel_open(const uint8_t *id_, size_t len, double start) {
         pictured = over = stopped = false;
         WKUserContentController *c = page.configuration.userContentController;
         [c removeAllUserScripts];
-        NSString *settings = [NSString stringWithFormat:@"window.__reelStart={n:%d,id:'%@',at:%d,volume:%d,most:%d,captions:%s,silent:%s};", ++opened, wanted, (int)start, volume, most_lines, captions ? "true" : "false", getenv("REEL_SILENT") ? "true" : "false"];
+        NSString *settings = [NSString stringWithFormat:@"window.__reelStart={n:%d,id:'%@',at:%d,volume:%d,most:%d,captions:%s,paused:%s,silent:%s};", ++opened, wanted, (int)start, volume, most_lines, captions ? "true" : "false", play ? "false" : "true", getenv("REEL_SILENT") ? "true" : "false"];
         [c addUserScript:[[WKUserScript alloc] initWithSource:[settings stringByAppendingString:page_script()]
                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
         NSString *url = [NSString stringWithFormat:@"https://www.youtube.com/watch?v=%@&t=%ds", wanted, (int)start];

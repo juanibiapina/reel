@@ -13,11 +13,11 @@ fn Video.is_playlist(v: Video) -> bool { !v.face.is_empty() }
 
 fn Video.picture_id(v: Video) -> str { if v.is_playlist() { v.face.clone() } else { v.id.clone() } }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 enum Feed { New, Home, Continue, History, Later, Liked, Playlists, Search, Channel, Playlist }
 
 /// The channel or playlist a page is about, for the two feeds that need one.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 struct Place { id: str = "", title: str = "" }
 
 /// The language and country YouTube answers for.
