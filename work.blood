@@ -14,6 +14,7 @@ enum Job {
     Subscribe { place: Place, on: bool, locale: Locale }
     Details { video: str, locale: Locale }
     Comments { video: str, at: str, parent: str, locale: Locale }
+    Transcript { video: str }
     Rate { video: str, to: Rating, locale: Locale }
     LikeComment { video: str, comment: str, on: bool, locale: Locale }
     Shelves { video: str, locale: Locale }
@@ -32,6 +33,7 @@ enum News {
     Subscribed { place: Place, on: bool }
     Details { details: Details }
     Comments { video: str, at: str, parent: str, more: str, found: Vec<Comment> }
+    Transcript { video: str, lines: Option<Vec<Line>> }
     Shelves { video: str, shelves: Vec<Shelf> }
     /// Something about the open video didn't work. The panel had already shown it as done, so `then` finds
     /// out how it is, or `comment` is the one whose like is taken back.
@@ -87,6 +89,10 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
         .Comments { video, at, parent, locale } => {
             let (found, more) = try { fetch_comments(at, parent, token_of(session)?, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
             tell(news, .Comments { video, at, parent, more, found })
+        }
+        .Transcript { video } => {
+            let lines = try { Option<Vec<Line>>.Some(fetch_transcript(video)?) } catch { _ => Option<Vec<Line>>.None }
+            tell(news, .Transcript { video, lines })
         }
         .Rate { video, to, locale } => try { rate(video, to, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Details { video: video.clone(), locale: locale.clone() }), comment: "" }) }
         .LikeComment { video, comment, on, locale } => try { like_comment(video, comment, on, token_of(session)?, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .None, comment: comment.clone() }) }

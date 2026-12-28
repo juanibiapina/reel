@@ -1,0 +1,222 @@
+/// What is said in the video, line by line, in the panel beside it. The line being said is marked and kept in
+/// view until somebody scrolls away. Only the lines in view are drawn, as a long video has thousands.
+namespace reel
+
+@derive(Eq, Show)
+struct Line { at: f64, text: str }
+
+@derive(Copy, Eq, Show)
+enum Reading { Unasked, Coming, Here, Missing, Failed }
+
+struct Transcript {
+    state: Reading = .Unasked
+    lines: Vec<Line> = []
+    /// The lines' heights and which of them is at the top.
+    rows: ui.VList = ui.VList.from(0, 0, [], [], 0.0, 0.0)
+    /// Whether the view goes along with the video, and its way there.
+    following: bool = true
+    glide: ui.motion.Track = ui.motion.Track.rest(0.0)
+}
+
+const LINE_TIME: f32 = 52.0
+
+/// YouTube's app for Android gets the captions' addresses without a login. The one for a TV gets none, and
+/// those in the page want proof that the page asked.
+fn fetch_transcript(id: str) -> Vec<Line> needs { Net } fails { Trouble } {
+    let body = """
+{"context":{"client":{"clientName":"ANDROID","clientVersion":"20.10.38","androidSdkVersion":34,"hl":"en"}},"videoId":${quoted(id)}}
+"""
+    let answer = fetch("${API}player", body)?
+    let url = captions_url(answer) catch { std.json.Bad { .. } => fail .Unreadable }
+    if url.is_empty() { return [] }
+    let captions = fetch(url)?
+    read_lines(captions) catch { std.json.Bad { .. } => fail .Unreadable }
+}
+
+/// The captions in the language that is spoken, written by a person when there are such, as JSON.
+fn captions_url(answer: [u8]) -> str fails { std.json.Bad } {
+    let at = "captions.playerCaptionsTracklistRenderer"
+    let all = std.json.Cursor.new(answer)
+    let audio = "${at}.audioTracks.${number_at(all, "${at}.defaultAudioTrackIndex")?}"
+    let own = "${audio}.defaultCaptionTrackIndex"
+    let track = if dig(all, own)? is .Some(_) { number_at(all, own)? } else { number_at(all, "${audio}.captionTrackIndices.0")? }
+    let url = text_at(all, "${at}.captionTracks.${track}.baseUrl")?
+    if url.is_empty() { return url }
+    "${url.replace("&fmt=srv3", "")}&fmt=json3"
+}
+
+fn read_lines(answer: [u8]) -> Vec<Line> fails { std.json.Bad } {
+    let out: Vec<Line> = []
+    let .Some(events) = dig(std.json.Cursor.new(answer), "events")? else { return out }
+    while events.next_elem()? is .Some(e) {
+        let .Some(segs) = dig(e, "segs")? else { continue }
+        let text = ""
+        while segs.next_elem()? is .Some(seg) { text.push(text_at(seg, "utf8")?) }
+        let line = text.replace("\n", " ").trim().clone()
+        if !line.is_empty() { out.push(Line { at: number_at(e, "tStartMs")?.to_f64() / 1000.0, text: line }) }
+    }
+    out
+}
+
+fn App.ask_transcript(mut s: App) {
+    let .Some(video) = s.video.clone() else { return }
+    if !(s.beside.said.state is .Unasked | .Failed) { return }
+    s.beside.said.state = .Coming
+    s.jobs.push(.Transcript { video: video.id.clone() })
+}
+
+/// `lines` is `None` when YouTube didn't answer.
+fn App.hear_transcript(mut s: App, video: str, lines: Option<Vec<Line>>) {
+    if !s.on_screen(video) { return }
+    let .Some(found) = lines else { s.beside.said.state = .Failed; return }
+    let w = panel_rect(s).w - 2.0 * PANEL_PAD - LINE_TIME - 26.0
+    // A guess at how each line wraps, until it has been drawn once.
+    let heights: Vec<i64> = [ui.engine.height_units((x.text.str_width().to_f32() * 6.5 / w).floor() * 17.0 + 28.0) for x in found]
+    let heads: Vec<bool> = [false for _ in found]
+    s.beside.said = Transcript { state: if found.is_empty() { .Missing } else { .Here }, lines: found.clone(), rows: ui.VList.from(found.len(), 0, heights, heads, 400.0, 100.0) }
+}
+
+/// The line being said, or the last one that was. `None` before the first.
+fn Transcript.now(t: Transcript, time: f64) -> Option<u64> {
+    let found = Option<u64>.None
+    for i in 0..t.lines.len() { if t.lines[i].at > time + 0.3 { break }; found = .Some(i) }
+    found
+}
+
+fn App.scroll_transcript(mut s: App, by: f32) { if s.beside.said.rows.scroll_by(by) { s.beside.said.following = false } }
+
+fn App.reading(s: App) -> bool { s.watching() && s.beside.open && s.beside.tab is .Transcript && !s.beside.said.lines.is_empty() }
+
+fn transcript_id(video: str) -> ui.Id { ui.key("root").child("beside").child("panel").child(panel_key(video)).child("said").child("lines") }
+
+/// Learns from the last frame how tall the lines and their view are, and brings the line being said a third
+/// of the way down the view.
+fn App.follow_transcript(mut s: App, rect_of: |ui.Id| -> Option<ui.Rect>) {
+    if !s.reading() { return }
+    let .Some(video) = s.video.clone() else { return }
+    let list = transcript_id(video.id)
+    if rect_of(list) is .Some(r) { s.beside.said.rows.view = ui.engine.height_units(r.h) }
+    let shown = s.beside.said.rows.shown()
+    for i in shown.first..shown.end { if rect_of(list.index(i)) is .Some(r) && r.h > 0.0 { s.beside.said.rows.resize(i, r.h) } }
+    if !s.beside.said.following { return }
+    let line = s.beside.said.now(s.play.time) ?? 0
+    let view = ui.engine.points(s.beside.said.rows.view)
+    let most = ui.engine.points(s.beside.said.rows.rows.total()) - view
+    let to = (ui.engine.points(s.beside.said.rows.rows.top(line)) - view * 0.33).min(most).max(0.0)
+    let from = ui.engine.points(s.beside.said.rows.offset())
+    if (to - s.beside.said.glide.target()).abs() > 1.0 || (!s.beside.said.glide.is_active(s.now) && (to - from).abs() > 1.0) {
+        // Far away there is nothing to see on the way.
+        s.beside.said.glide = ui.motion.Track.rest(if (to - from).abs() > view { to } else { from })
+        s.beside.said.glide.retarget(to, .Spring(settling(320)), s.now, 0.2)
+    }
+    let _ = s.beside.said.rows.scroll_to(ui.engine.units(s.beside.said.glide.sample(s.now).x))
+}
+
+fn transcript(mut v: ui.View<Msg>, s: App) {
+    let t = s.beside.said
+    let quiet = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
+    match t.state {
+        .Unasked | .Coming => { v.row("wait", ui.Box { justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, ink(0.6)) }; return }
+        .Missing => { v.text_box("none", "YouTube has no transcript of this video.", .Fill, .Hug, quiet); return }
+        .Failed => {
+            v.text_box("failed", "YouTube didn't give the transcript.", .Fill, .Hug, quiet)
+            word_button(mut v, "again", "Try again", .Tab(.Transcript))
+            return
+        }
+        .Here => {}
+    }
+    let now = t.now(s.play.time)
+    v.stack("said", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let shown = t.rows.shown()
+        v.list("lines", ui.Box { h: .Fill }, shown) { mut v =>
+            for i in shown.first..shown.end { said_line(mut v, i, t.lines[i], now == .Some(i)) }
+        }
+        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTranscript(dy)), _ => .Pass } }
+        if !t.following {
+            v.col("return", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.button_styled("follow", "Back to now", v.style(ui.Style {
+                    corners: .Capsule, pad: ui.Insets.xy(14.0, 7.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ink(0.95))
+                    bg: .Some(ui.Color.from_rgb(0x2c2c31, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x38383e, 1.0))
+                }), .FollowTranscript)
+            }
+        }
+    }
+}
+
+fn said_line(mut v: ui.View<Msg>, at: u64, line: Line, here: bool) {
+    let hit = v.style(ui.Style { radius: 7.0, bg: .Some(if here { ink(0.045) } else { ui.Color.clear() }), hover_bg: .Some(ink(0.05)), pressed_bg: .Some(ink(0.08)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let digits = v.style(ui.Style { color: .Some(ink(if here { 0.8 } else { 0.5 })), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
+    v.stack_ix(at, ui.Box {}) { mut v =>
+        v.button_box("action", line.text, .Fill, .Fill, hit, .GoTo(line.at))
+        v.row("face", ui.Box { gap: 10.0, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+            v.decorative()
+            v.text_box("time", clock(line.at), .Fixed(LINE_TIME), .Hug, digits)
+            v.text_box("text", line.text, .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, if here { 1.0 } else { 0.75 }))
+        }
+    }
+}
+
+test "the lines are read without the breaks between them, in the language that is spoken" {
+    let json = """
+{"events":[{"tStartMs":0,"id":1},{"tStartMs":1360,"segs":[{"utf8":"You know"},{"utf8":" the rules\\nand so","tOffsetMs":80}]},{"tStartMs":1907,"aAppend":1,"segs":[{"utf8":"\\n"}]},{"tStartMs":4243,"segs":[{"utf8":"do I"}]}]}
+"""
+    assert read_lines(std.bytes.of_str(json))? == [Line { at: 1.36, text: "You know the rules and so" }, Line { at: 4.243, text: "do I" }]
+    let dubbed = """
+{"captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[{"baseUrl":"ar"},{"baseUrl":"en?a=1&fmt=srv3"}],"audioTracks":[{"captionTrackIndices":[0]},{"captionTrackIndices":[1,0]}],"defaultAudioTrackIndex":1}}}
+"""
+    assert captions_url(std.bytes.of_str(dubbed))? == "en?a=1&fmt=json3" && captions_url(std.bytes.of_str("{}"))?.is_empty()
+}
+
+/// A video with a line every 5 seconds, its transcript open.
+fn open_transcript() -> App needs { Av } {
+    let s = open_app()
+    s.beside = Beside { open: true, tab: .Transcript, slide: ui.motion.Track.rest(1.0), details: .Some(Details { id: "dQw4w9WgXcQ", title: "Song" }) }
+    s.hear_transcript("dQw4w9WgXcQ", .Some([Line { at: i.to_f64() * 5.0, text: "line ${i}" } for i in 0..1000u64]))
+    s
+}
+
+test "the transcript follows the video until it is scrolled, and a click on a line goes there" {
+    provide { Av } {
+        let s = open_transcript()
+        s.play.time = 2500.0
+        let w = ui.Scene.open<Msg>(1024, s.size.w, s.size.h)
+        let sh = ui.FakeShell {}
+        for _ in 0..4u64 {
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+            s.follow_transcript { id => w.rect_of(id) }
+        }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+        let list = transcript_id("dQw4w9WgXcQ")
+        let .Some(view) = w.rect_of(list) else { assert false; return }
+        let .Some(r) = w.rect_of(list.index(500)) else { assert false; return }
+        assert r.y > view.y && r.y + r.h < view.y + view.h && w.node_count() < 500
+        let y = r.y + r.h * 0.5
+        w.input_with(mut s, .Wheel { x: r.x + 100.0, y, dy: 200.0 }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        s.follow_transcript { id => w.rect_of(id) }
+        assert !s.beside.said.following
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
+        for ev in [ui.Input.Down { x: r.x + 100.0, y }, ui.Input.Up { x: r.x + 100.0, y }] {
+            w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        }
+        assert s.play.time > 2500.0 && s.play.time < 2600.0 && s.beside.said.following
+    }
+}
+
+test "a transcript is asked for once it is looked at, and again only when that failed" {
+    provide { Av } {
+        let s = open_app()
+        let _ = told(mut s, .Panel)
+        assert s.jobs.is_empty()
+        let _ = told(mut s, .Tab(.Transcript))
+        let _ = told(mut s, .Tab(.Transcript))
+        assert s.jobs == [Job.Transcript { video: "dQw4w9WgXcQ" }]
+        s.hear_transcript("dQw4w9WgXcQ", .None)
+        let _ = told(mut s, .Tab(.Transcript))
+        assert s.jobs.len() == 2
+        s.hear_transcript("another", .Some([Line { at: 0.0, text: "x" }]))
+        assert s.beside.said.lines.is_empty()
+    }
+}

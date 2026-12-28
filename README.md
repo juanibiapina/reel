@@ -5,6 +5,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **New:** what each channel you subscribe to put up since the last video of theirs you watched. When you haven't watched any of a subscription's latest videos, it shows the last two weeks. Mark a channel seen, here or on its own page, to clear it until its next video.
 - **Your library down the side:** history, Watch Later, playlists with a row of videos each, and every subscription with its count of new videos. For You has YouTube's recommendations. Pin a playlist, in its row or on its own page, to keep it in the side above the subscriptions.
 - **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
+- **Transcript:** what is said, beside the video, going along with it. Click a line to go there. Scroll away to read on, and *Back to now* returns.
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
 - **Account:** reel is for one signed in person. The lists come through a code sign in, the way a TV does it (`~/Library/Application Support/reel/account.json`, which only you can read). The video plays through YouTube's own page, which has a login of its own in reel's WebKit store. `reel signout` forgets both.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
@@ -69,6 +70,7 @@ reel --parse answer.json           # the videos in a saved answer
 | `browse.blood`, `watch.blood` | the two screens |
 | `library.blood` | your subscriptions, what is new from each, and how a page is laid out |
 | `beside.blood`, `details.blood` | the panel beside the video, and what YouTube knows of it |
+| `transcript.blood` | what is said in the video, and the list that goes along with it |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
 | `youtube.blood`, `account.blood` | the lists: YouTube's TV API and its sign in |

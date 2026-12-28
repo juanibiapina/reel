@@ -16,9 +16,10 @@ reel controls the reel app, and opens it when it isn't running.
   reel play | pause | toggle
   reel seek +30 | -30 | 1:23
   reel full [on|off]        full screen
-  reel panel [on|off]       the details and comments beside the video
+  reel panel [on|off|TAB]   beside the video: comments, transcript, chapters, about or related
   reel like [on|off]        the video
   reel chapters             of the video, one a line: time, title
+  reel transcript           what is said in the video, one a line: time, text
   reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
   reel seen NAME|all        take a channel, or all of them, off New until its next video
@@ -127,6 +128,10 @@ fn seek_target(s: str, now: f64) -> Option<f64> {
     .Some(if sign == '+' { now + t } else if sign == '-' { (now - t).max(0.0) } else { t })
 }
 
+fn tab_named(name: str) -> Option<Tab> {
+    match name { "comments" => .Some(.Comments), "transcript" => .Some(.Transcript), "chapters" => .Some(.Chapters), "about" => .Some(.About), "related" => .Some(.Related), _ => .None }
+}
+
 enum Answer { Do(Msg), Say(str), No(str) }
 
 /// What a command means for the app as it is now.
@@ -165,7 +170,8 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "full" => if !watching { idle } else if (rest == "on" && s.stage.full) || (rest == "off" && !s.stage.full) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.ToggleFull) } else { .No("Full screen is on or off.") }
         "panel" => if !watching { idle } else if (rest == "on" && s.beside.open && !s.aside) || (rest == "off" && (s.aside || !s.beside.open)) { .Say("") }
-            else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Panel) } else { .No("The panel is on or off.") }
+            else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Panel) }
+            else if tab_named(rest) is .Some(tab) { .Do(.Tab(tab)) } else { .No("The panel is on, off, comments, transcript, chapters, about or related.") }
         "like" => {
             let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
             let liked = d.rating is .Like
@@ -177,6 +183,15 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             let out = ""
             if s.beside.details is .Some(d) { for c in d.chapters { out.push("${clock(c.at)}\t${c.title}\n") } }
             .Say(out)
+        }
+        "transcript" => match s.beside.said.state {
+            .Here => {
+                let out = ""
+                for x in s.beside.said.lines { out.push("${clock(x.at)}\t${x.text}\n") }
+                .Say(out)
+            }
+            .Missing => .No("YouTube has no transcript of this video.")
+            _ => if watching { .No("It isn't here yet. Show it first, with reel panel transcript.") } else { idle }
         }
         "comments" => {
             let out = ""

@@ -8,7 +8,7 @@ const PANEL_PAD: f32 = 20.0
 const WIDE: f32 = 860.0
 
 @derive(Copy, Eq, Show, std.Json)
-enum Tab { Comments, Chapters, About, Related }
+enum Tab { Comments, Transcript, Chapters, About, Related }
 
 struct Beside {
     open: bool = false
@@ -16,6 +16,7 @@ struct Beside {
     slide: ui.motion.Track = ui.motion.Track.rest(0.0)
     tab: Tab = .Comments
     details: Option<Details> = .None
+    said: Transcript = Transcript {}
     comments: Vec<Comment> = []
     newest: bool = false
     /// Where the next comments start, and whether they are on their way.
@@ -66,8 +67,9 @@ fn App.show_panel(mut s: App, on: bool) {
     s.need_tab()
 }
 
-/// Comments are asked for once somebody looks at them.
+/// Comments and the transcript are asked for once somebody looks at them.
 fn App.need_tab(mut s: App) {
+    if s.beside.open && s.beside.tab is .Transcript { s.ask_transcript() }
     if s.beside.open && s.beside.tab is .Comments && s.beside.comments.is_empty() && !s.beside.fetching && s.beside.details is .Some(d) {
         let at = if s.beside.newest && !d.newest.is_empty() { d.newest.clone() } else { d.top.clone() }
         if !at.is_empty() { s.ask_comments(at, "") }
@@ -252,7 +254,7 @@ fn shelf_list(mut v: ui.View<Msg>, s: App) {
 
 fn tab_button(mut v: ui.View<Msg>, key: str, label: str, here: bool, move msg: Msg) {
     v.button_styled(key, label, v.style(ui.Style {
-        radius: 7.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        radius: 7.0, pad: ui.Insets.xy(7.0, 6.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
         bg: .Some(if here { ink(0.06) } else { ui.Color.clear() }), hover_bg: .Some(ink(if here { 0.07 } else { 0.03 })), color: .Some(ink(if here { 1.0 } else { 0.65 }))
     }), move msg)
 }
@@ -326,7 +328,8 @@ fn comments(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
         }
     }
     if !d.newest.is_empty() {
-        v.row("order", ui.Box { gap: 14.0 }) { mut v =>
+        v.row("order", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+            if !d.comment_count.is_empty() { v.text_box("count", "${d.comment_count} comments", .Hug, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.55)) }
             small_button(mut v, "top", "Top comments first", "", "Top", !s.beside.newest, .Newest(false))
             small_button(mut v, "newest", "Newest comments first", "", "Newest", s.beside.newest, .Newest(true))
         }
@@ -436,6 +439,16 @@ fn panel_key(id: str) -> str { "inside ${id}" }
 /// The field a comment is written in.
 fn draft_field(id: str) -> ui.Id { ui.key("root").child("beside").child("panel").child(panel_key(id)).child("write").child("line").child("draft") }
 
+fn tabs(mut v: ui.View<Msg>, s: App, d: Details) {
+    v.row("tabs", ui.Box { gap: 2.0 }) { mut v =>
+        tab_button(mut v, "comments", "Comments", s.beside.tab is .Comments, .Tab(.Comments))
+        tab_button(mut v, "transcript", "Transcript", s.beside.tab is .Transcript, .Tab(.Transcript))
+        if !d.chapters.is_empty() { tab_button(mut v, "chapters", "Chapters", s.beside.tab is .Chapters, .Tab(.Chapters)) }
+        tab_button(mut v, "about", "About", s.beside.tab is .About, .Tab(.About))
+        tab_button(mut v, "related", "Related", s.beside.tab is .Related, .Tab(.Related))
+    }
+}
+
 fn panel(mut v: ui.View<Msg>, s: App) {
     let t = s.beside.slide.sample(s.now).x
     if t <= 0.0 { return }
@@ -446,16 +459,22 @@ fn panel(mut v: ui.View<Msg>, s: App) {
     v.stack("beside", at(place)) { mut v =>
         v.stack("panel", ui.Box { w: .Fixed(r.w), h: .Fixed(place.h), style: ground }) { mut v =>
             let id = if s.video is .Some(video) { video.id.clone() } else { "" }
-            v.scroll(panel_key(id), ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.all(PANEL_PAD) }) { mut v =>
+            let inside = ui.Box { h: .Fill, gap: 18.0, pad: ui.Insets.all(PANEL_PAD) }
+            // The transcript scrolls by itself, under the rest.
+            if s.beside.tab is .Transcript && s.beside.details is .Some(d) {
+                v.col(panel_key(id), inside) { mut v =>
+                    about_video(mut v, s, d, w)
+                    tabs(mut v, s, d)
+                    transcript(mut v, s)
+                }
+                return
+            }
+            v.scroll(panel_key(id), inside) { mut v =>
                 if s.beside.details is .Some(d) {
                     about_video(mut v, s, d, w)
-                    v.row("tabs", ui.Box { gap: 2.0 }) { mut v =>
-                        tab_button(mut v, "comments", if d.comment_count.is_empty() { "Comments" } else { "Comments ${d.comment_count}" }, s.beside.tab is .Comments, .Tab(.Comments))
-                        if !d.chapters.is_empty() { tab_button(mut v, "chapters", "Chapters", s.beside.tab is .Chapters, .Tab(.Chapters)) }
-                        tab_button(mut v, "about", "About", s.beside.tab is .About, .Tab(.About))
-                        tab_button(mut v, "related", "Related", s.beside.tab is .Related, .Tab(.Related))
-                    }
+                    tabs(mut v, s, d)
                     match s.beside.tab {
+                        .Transcript => {}
                         .Comments => comments(mut v, s, d, w)
                         .Chapters => chapter_list(mut v, s, d, w)
                         .About => description(mut v, d, w)
