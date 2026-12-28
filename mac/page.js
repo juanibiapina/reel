@@ -117,7 +117,8 @@
       // One quality is there from the first picture, but asking for one means a new stream, and a stop in
       // the sound. So that is only for the start. From then on it is a range, which the player moves to in
       // the stream it has, once it has played what is loaded. It ignores a range until it is back on auto.
-      if (q && q !== best) {
+      // A paused video would start playing at the change, so that waits until it plays.
+      if (q && q !== best && (!best || !v.paused)) {
         if (!best) p.setPlaybackQualityRange(q, q);
         else { p.setPlaybackQualityRange('auto', 'auto'); p.setPlaybackQualityRange(has[Math.min(has.indexOf(q) + 1, has.length - 1)], q); }
         best = q;
