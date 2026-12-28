@@ -139,7 +139,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "open" => match video_id(rest) { .Some(id) => .Do(.Open(Video { id })), .None => .No("That isn't a YouTube link or video id.") }
         "search" => if rest.trim().is_empty() { .No("Search for what?") } else { .Do(.Search(rest)) }
         "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => match pinned_named(s, rest.trim()) { .Some(place) => .Do(.Visit(.Playlist, place)), .None => .No("Show ${PAGE_NAMES}, or a playlist you pinned.") } }
-        "pin" => if !(s.feed is .Playlist) { .No("Open a playlist first.") } else if rest.is_empty() || rest == "on" { .Do(.Pin(true)) } else if rest == "off" { .Do(.Pin(false)) } else { .No("Pin is on or off.") }
+        "pin" => if !(s.feed is .Playlist) { .No("Open a playlist first.") } else if rest.is_empty() || rest == "on" { .Do(.Pin(s.place.clone(), true)) } else if rest == "off" { .Do(.Pin(s.place.clone(), false)) } else { .No("Pin is on or off.") }
         "channels" => {
             let out = ""
             for c in s.channels { out.push("${s.fresh(c)}\t${c.id}\t${c.name}\n") }

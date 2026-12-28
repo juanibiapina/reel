@@ -221,6 +221,11 @@ fn subscribe_button(mut v: ui.View<Msg>, on: bool) {
     v.button_styled("subscribe", if on { "Unsubscribe" } else { "Subscribe" }, button, .Subscribe(!on))
 }
 
+fn pin_button(mut v: ui.View<Msg>, s: App, playlist: Place) {
+    let pinned = s.marks.is_pinned(playlist.id)
+    word_button(mut v, "pin", if pinned { "Unpin" } else { "Pin" }, .Pin(playlist.clone(), !pinned))
+}
+
 fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
     let (title, about) = s.heading()
     let big = text_style(mut v, 22.0, ui.FACE_SEMIBOLD, 0.95)
@@ -241,10 +246,7 @@ fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
         if undo { word_button(mut v, "undo", "Undo", .UndoDismiss) }
         if s.feed is .New && !s.sections.is_empty() { word_button(mut v, "seen", "Mark all seen", .Dismiss("")) }
         if news { word_button(mut v, "seen", "Mark seen", .Dismiss(c.id.clone())) }
-        if s.feed is .Playlist {
-            let pinned = s.marks.is_pinned(s.place.id)
-            word_button(mut v, "pin", if pinned { "Unpin" } else { "Pin" }, .Pin(!pinned))
-        }
+        if s.feed is .Playlist { pin_button(mut v, s, s.place) }
         if own && s.signed_in {
             subscribe_button(mut v, c.subscribed)
         }
@@ -270,9 +272,18 @@ fn section(mut v: ui.View<Msg>, s: App, x: Section, at: u64, n: u64, w: f32) {
                     v.text_box("note", note, .Fill, .Hug, quiet)
                     if !more.is_empty() { word_button(mut v, "more", more, .Visit(.Channel, there)) }
                     word_button(mut v, "seen", "Mark seen", .Dismiss(c.id.clone()))
+                } else if !x.playlist_id.is_empty() {
+                    let there = Place { id: x.playlist_id.clone(), title: x.title.clone() }
+                    let title = fitted(mut v, x.title, 15.0, ui.FACE_SEMIBOLD, across - 210.0)
+                    let note = fitted(mut v, x.note, 13.0, ui.FACE_REGULAR, across - 160.0 - v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)))
+                    v.button_styled("title", title, link, .Visit(.Playlist, there.clone()))
+                    v.text_box("note", note, .Fill, .Hug, quiet)
+                    if shown < x.videos.len() { word_button(mut v, "more", "Show all", .Visit(.Playlist, there.clone())) }
+                    pin_button(mut v, s, there)
                 } else { v.text_box("title", x.title, .Fill, .Hug, name) }
             }
         }
+        if x.coming { blank_row(mut v, 0, n, w) }
         for r in 0..(shown + n - 1) / n {
             v.row_ix(r, ui.Box { gap: GAP }) { mut v => for i in r * n..std.num.min((r + 1) * n, shown) { card(mut v, s, x.videos[i], w) } }
         }
@@ -309,19 +320,19 @@ fn App.nothing(s: App) -> str {
 
 /// Where the cards will be, while YouTube answers.
 fn blanks(mut v: ui.View<Msg>, n: u64, w: f32) {
+    v.col("blanks", ui.Box { gap: 12.0 }) { mut v => for r in 0..3u64 { blank_row(mut v, r, n, w) } }
+}
+
+fn blank_row(mut v: ui.View<Msg>, r: u64, n: u64, w: f32) {
     let shape = v.style(ui.Style { radius: 10.0, bg: .Some(ink(0.015)) })
     let line = v.style(ui.Style { radius: 4.0, bg: .Some(ink(0.015)) })
-    v.col("blanks", ui.Box { gap: 12.0 }) { mut v =>
-        for r in 0..3u64 {
-            v.row_at("blank", r, ui.Box { gap: GAP }) { mut v =>
-                for i in 0..n {
-                    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(w * 9.0 / 16.0 + CAPTION), gap: 10.0 }) { mut v =>
-                        v.decorative()
-                        v.rect("picture", ui.Box { h: .Fixed(w * 9.0 / 16.0), style: shape })
-                        v.rect("title", ui.Box { w: .Fixed(w * 0.8), h: .Fixed(12.0), style: line })
-                        v.rect("about", ui.Box { w: .Fixed(w * 0.5), h: .Fixed(10.0), style: line })
-                    }
-                }
+    v.row_at("blank", r, ui.Box { gap: GAP }) { mut v =>
+        for i in 0..n {
+            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(w * 9.0 / 16.0 + CAPTION), gap: 10.0 }) { mut v =>
+                v.decorative()
+                v.rect("picture", ui.Box { h: .Fixed(w * 9.0 / 16.0), style: shape })
+                v.rect("title", ui.Box { w: .Fixed(w * 0.8), h: .Fixed(12.0), style: line })
+                v.rect("about", ui.Box { w: .Fixed(w * 0.5), h: .Fixed(10.0), style: line })
             }
         }
     }
@@ -418,7 +429,8 @@ test "a pinned playlist has a row above the subscriptions and the next key, unti
     provide { Av } {
         let s = App { tick_fd: 0, signed_in: true, channels: [Channel { id: "UCa", name: "Ann" }] }
         let _ = told(mut s, .Visit(.Playlist, Place { id: "PLm", title: "Music" }))
-        let _ = told(mut s, .Pin(true))
+        let music = s.place.clone()
+        let _ = told(mut s, .Pin(music.clone(), true))
         assert s.marked
         let _ = told(mut s, .Show(.History))
         // Where Ann was before the pin.
@@ -430,8 +442,17 @@ test "a pinned playlist has a row above the subscriptions and the next key, unti
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
         w.input_with(mut s, pressed('6'), { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
         assert s.feed is .Playlist && s.place.title == "Music"
-        let _ = told(mut s, .Pin(false))
+        let _ = told(mut s, .Pin(music, false))
         assert s.marks.pinned.is_empty()
+    }
+}
+
+test "a row on Playlists pins its playlist" {
+    provide { Av } {
+        let s = App { tick_fd: 0, signed_in: true, feed: .Playlists, videos: [Video { id: "PLm", title: "Music", face: "x" }] }
+        s.hear_row("PLm", .Some([]))
+        after(mut s, s.size.w - EDGE - 15.0, 79.0, .Char { ch: 'x' })
+        assert s.marks.pinned == [Place { id: "PLm", title: "Music" }] && s.marked && s.feed is .Playlists
     }
 }
 

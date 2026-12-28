@@ -9,8 +9,8 @@ enum Msg {
     Show(Feed), Visit(Feed, Place), Query(str), Search(str), Open(Video), Subscribe(bool), SignIn, SignOut
     /// A channel's id, or `""` for every channel.
     Dismiss(str), UndoDismiss, Find, Refresh, Unattended
-    /// The playlist on the page into the side, or out of it.
-    Pin(bool)
+    /// A playlist into the side, or out of it.
+    Pin(Place, bool)
     TogglePlay, ToggleFull, Tap, TapAlone(u64), Seek(f64), SeekTo(f64), GoTo(f64), Volume(u64), Reload
     // The panel beside the video
     Panel, Tab(Tab), Rate(Rating), CopyLink, Follow(str), Shelves, SaveTo(str)
@@ -49,6 +49,8 @@ struct App {
     /// The page's videos as they came, and as they are laid out.
     videos: Vec<Video> = []
     sections: Vec<Section> = []
+    /// The first videos of each playlist, by its id.
+    rows: Map<str, Vec<Video>> = Map.new()
     thumbs: Map<str, ui.ImageId> = Map.new()
     /// Channels' pictures by address. They stay, as the side shows them always.
     faces: Map<str, ui.ImageId> = Map.new()
@@ -263,7 +265,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         }
         .Dismiss(id) => s.dismiss(id)
         .UndoDismiss => s.undo_dismiss()
-        .Pin(on) => if s.feed is .Playlist { s.marks.pin(s.place, on); s.marked = true }
+        .Pin(playlist, on) => { s.marks.pin(playlist, on); s.marked = true }
         .Find => cmds.focus(search_field())
         .Refresh => { s.refresh_library(); let feed = s.feed; let place = s.place.clone(); s.load(feed, place) }
         .Unattended => { if std.perf.now_ns() - s.library_ns > UNATTENDED_NS { s.refresh_library() } }
@@ -369,6 +371,7 @@ fn App.forget_library(mut s: App) {
     s.coming.clear()
     s.history.clear()
     s.watched = Map.new()
+    s.rows = Map.new()
     s.trail.clear()
     s.checking = 0
     s.reading = false
@@ -380,6 +383,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         .Videos { turn, videos } => {
             if turn != s.turn { return }
             for video in videos { s.videos.push(video.clone()) }
+            if s.feed is .Playlists { s.ask_rows(videos) }
             s.loading = false
             s.arrange()
         }
@@ -410,6 +414,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         // Signed out in the meantime, nobody is waiting for these.
         .Library { library } => if s.reading { s.hear_library(move library) }
         .Uploads { id, name, avatar, videos } => s.hear_uploads(id, name, avatar, videos)
+        .Row { id, videos } => if s.signed_in { s.hear_row(id, videos) }
         .Subscribed { place, on } => s.hear_subscribed(place, on)
         .Details { details } => s.hear_details(move details)
         .Comments { video, at, parent, more, found } => s.hear_comments(video, at, parent, more, found)

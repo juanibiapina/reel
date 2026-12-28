@@ -18,8 +18,9 @@ struct Channel { id: str, name: str = "", avatar: str = "", subscribed: bool = f
 @derive(std.Json)
 struct Library { channels: Vec<Channel> = [], history: Vec<Video> = [] }
 
-/// Videos drawn under one heading.
-struct Section { title: str = "", note: str = "", channel_id: str = "", videos: Vec<Video> = [] }
+/// Videos drawn under one heading, which leads to their channel or playlist when it has one of the ids.
+/// `coming` is while YouTube hasn't said what is in the playlist.
+struct Section { title: str = "", note: str = "", channel_id: str = "", playlist_id: str = "", coming: bool = false, videos: Vec<Video> = [] }
 
 fn library_path(home: str) -> str { "${home}/Library/Caches/com.juanibiapina.reel/library.json" }
 
@@ -66,6 +67,13 @@ fn fetch_uploads(id: str, token: str, locale: Locale) -> (str, Vec<Video>) needs
     let owner = "contents.tvBrowseRenderer.content.tvSurfaceContentRenderer.content.twoColumnRenderer.leftColumn.entityMetadataRenderer.bylines.0.lineRenderer.items.1.lineItemRenderer.text"
     let name = words(std.json.Cursor.new(answer), owner) catch { std.json.Bad { .. } => "" }
     (name.trim().clone(), videos)
+}
+
+/// The first videos of a playlist, in its order.
+fn fetch_row(id: str, token: str, locale: Locale) -> Vec<Video> needs { Net } fails { Trouble } {
+    let seen: Set<str> = Set.new()
+    let (videos, _) = read_page(browse_page(Feed.Playlist.browse_id(Place { id: id.clone() }), token, locale)?, mut seen)?
+    videos
 }
 
 /// A channel's picture, from the page of a video of its own. One made with others shows several.
@@ -200,6 +208,12 @@ fn App.arrange(mut s: App) {
             if n > 0 { out.push(Section { title: "New", videos: s.videos.slice(0, n) }) }
             out.push(Section { title: if n > 0 { "Earlier" } else { "" }, videos: s.videos.slice(n, s.videos.len()) })
         }
+        .Playlists => {
+            for p in s.videos {
+                let row = s.rows.lookup(p.id)
+                out.push(Section { title: p.title.clone(), note: joined(p.length, p.channel), playlist_id: p.id.clone(), coming: row.is_none(), videos: row ?? [] })
+            }
+        }
         _ => {
             for v in s.videos {
                 let at = out.len()
@@ -213,17 +227,18 @@ fn App.arrange(mut s: App) {
     for x in out {
         let videos: Vec<Video> = []
         for v in x.videos { videos.push(Video { watched: s.progress(v), ..v.clone() }) }
-        if !videos.is_empty() { s.sections.push(Section { title: x.title.clone(), note: x.note.clone(), channel_id: x.channel_id.clone(), videos }) }
+        // An empty playlist keeps its heading, which says so.
+        if !videos.is_empty() || !x.playlist_id.is_empty() { s.sections.push(Section { videos, ..x.clone() }) }
     }
     s.want_pictures()
 }
 
-/// New shows one row of each channel, and its page has the rest. For You leaves out what would
+/// New shows one row of each channel and Playlists one of each playlist, and their pages have the rest. For You leaves out what would
 /// only start another row.
 fn App.shown(s: App, x: Section) -> u64 {
     let n = columns(s.size.w - side(s.size.w))
     let all = x.videos.len()
-    if all <= n { all } else if s.feed is .New { n } else if s.feed is .Home { all / n * n } else { all }
+    if all <= n { all } else if s.feed is .New || s.feed is .Playlists { n } else if s.feed is .Home { all / n * n } else { all }
 }
 
 /// Asks once for every picture the page needs and doesn't have.
@@ -297,6 +312,18 @@ fn App.hear_uploads(mut s: App, id: str, name: str, avatar: str, videos: Vec<Vid
     s.arrange()
 }
 
+/// Asks what is in each playlist of a page of them. What was known of it shows until the answer.
+fn App.ask_rows(mut s: App, playlists: Vec<Video>) {
+    for p in playlists { s.quiet.push(.Row { id: p.id.clone(), locale: s.locale() }) }
+}
+
+/// `videos` is `None` when YouTube didn't answer, which leaves the playlist as it was known.
+fn App.hear_row(mut s: App, id: str, videos: Option<Vec<Video>>) {
+    if videos is .Some(found) { s.rows.insert(id.clone(), found.clone()) }
+    else if !s.rows.contains(id) { s.rows.insert(id.clone(), []) }
+    if s.feed is .Playlists { s.arrange() }
+}
+
 fn App.hear_subscribed(mut s: App, place: Place, on: bool) {
     let uploads = if s.feed is .Channel && s.place.id == place.id { s.videos.clone() } else { [] }
     let c = find_channel(s.channels, place.id) ?? Channel { id: place.id.clone(), name: place.title.clone(), subscribed: true, uploads }
@@ -366,6 +393,23 @@ test "subscribing and unsubscribing change the list, also while it is being chec
     assert s.channels.len() == 1 && s.channels[0].name == "Bea" && s.channels[0].subscribed
     s.hear_uploads("UCa", "", "", [])
     assert s.channels.len() == 1 && s.channels[0].id == "UCb"
+}
+
+test "each playlist is a row of its videos in its own order" {
+    let s = App { tick_fd: 0, feed: .Playlists }
+    for id in ["PLa", "PLb", "PLc"] { s.videos.push(Video { id: id.clone(), title: "T${id}", channel: "Private", length: "2 videos", face: "x" }) }
+    s.ask_rows(s.videos.clone())
+    assert s.quiet.len() == 3
+    // The answers come in any order, and one of them not at all.
+    s.hear_row("PLb", .Some([upload("z", 0, "2y ago"), upload("a", 0, "1d ago")]))
+    assert s.sections.len() == 3 && s.sections[0].coming && !s.sections[1].coming
+    s.hear_row("PLa", .Some([upload("a", 0, "1d ago")]))
+    s.hear_row("PLc", .None)
+    let ids = ""
+    for x in s.sections { ids.push("${x.playlist_id}:"); for v in x.videos { ids.push(" ${v.id}") }; ids.push(";") }
+    assert ids == "PLa: a;PLb: z a;PLc:;" && s.sections[1].note == "2 videos · Private" && !s.sections[2].coming
+    s.hear_row("PLb", .None)
+    assert s.sections[1].videos.len() == 2
 }
 
 test "the A-Z tabs are the subscriptions" {

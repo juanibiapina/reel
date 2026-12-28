@@ -9,6 +9,8 @@ enum Job {
     Load { turn: u64, feed: Feed, place: Place, query: str, locale: Locale }
     Library { locale: Locale }
     Uploads { id: str, faceless: bool, locale: Locale }
+    /// The first videos of a playlist.
+    Row { id: str, locale: Locale }
     Subscribe { place: Place, on: bool, locale: Locale }
     Details { video: str, locale: Locale }
     Comments { video: str, at: str, parent: str, locale: Locale }
@@ -26,6 +28,7 @@ enum News {
     Thumb { id: str, pixels: Vec<u8> }
     Library { library: Library }
     Uploads { id: str, name: str, avatar: str, videos: Vec<Video> }
+    Row { id: str, videos: Option<Vec<Video>> }
     Subscribed { place: Place, on: bool }
     Details { details: Details }
     Comments { video: str, at: str, parent: str, more: str, found: Vec<Comment> }
@@ -68,6 +71,10 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
             let (name, videos) = try { fetch_uploads(id, token_of(session)?, locale)? } catch { _ => ("", Vec.new<Video>()) }
             let avatar = if faceless { try { fetch_avatar(videos, token_of(session)?, locale)? } catch { _ => "" } } else { "" }
             tell(news, .Uploads { id, name, avatar, videos })
+        }
+        .Row { id, locale } => {
+            let videos = try { Option<Vec<Video>>.Some(fetch_row(id, token_of(session)?, locale)?) } catch { _ => Option<Vec<Video>>.None }
+            tell(news, .Row { id, videos })
         }
         .Subscribe { place, on, locale } => {
             set_subscribed(place.id, on, token_of(session)?, locale)?

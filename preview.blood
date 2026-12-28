@@ -57,6 +57,7 @@ fn shoot_page(dir: str, library: Library, token: str, name: str, feed: Feed, pla
     s.load(feed, place)
     if s.loading { load_feed(feed, query, token, Locale {}, place) { move page => for v in page { s.videos.push(v.clone()) } } catch { t => std.sys.Stdio.eprintln("${name}: ${t.text()}") } }
     s.loading = false
+    if feed is .Playlists { for p in s.videos.clone() { s.hear_row(p.id, try { fetch_row(p.id, token, Locale {})? }.ok()) } }
     s.arrange()
     s.jobs.clear()
     shoot(mut s, "${dir}/${name}.png")
@@ -100,8 +101,9 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.S
         shoot_page(dir, library, token, "playing", .New, Place {}, "", 1120.0, true)
         shoot_page(dir, library, token, "playing-narrow", .New, Place {}, "", 620.0, true)
         shoot_page(dir, library, token, "home", .Home, Place {})
-        shoot_page(dir, library, token, "playlists", .Playlists, Place {})
         let liked = Place { id: "LL", title: "Liked videos" }
+        shoot_page(dir, library, token, "playlists", .Playlists, Place {}, "", 1120.0, false, [liked.clone()])
+        shoot_page(dir, library, token, "playlists-narrow", .Playlists, Place {}, "", 620.0, false, [liked.clone()])
         shoot_page(dir, library, token, "pinned", .Playlist, liked, "", 1120.0, false, [liked.clone()])
         shoot_page(dir, library, token, "pinned-narrow", .Playlist, liked, "", 620.0, false, [liked.clone()])
         shoot_page(dir, library, token, "channel", .Channel, Place { id: c.id.clone(), title: c.name.clone() })
