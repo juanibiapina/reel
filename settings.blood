@@ -44,7 +44,6 @@ fn feed_named(name: str) -> Option<Feed> {
         "home" => .Some(.Home)
         "history" => .Some(.History)
         "later" => .Some(.Later)
-        "liked" => .Some(.Liked)
         "playlists" => .Some(.Playlists)
         _ => .None
     }
@@ -52,13 +51,13 @@ fn feed_named(name: str) -> Option<Feed> {
 
 fn Feed.name(f: Feed) -> str {
     match f {
-        .New => "new", .Home => "home", .History => "history", .Later => "later", .Liked => "liked"
+        .New => "new", .Home => "home", .History => "history", .Later => "later"
         .Playlists => "playlists", .Search => "search", .Channel => "channel", .Playlist => "playlist"
     }
 }
 
 /// The pages that have a name of their own, for `reel show`.
-const PAGE_NAMES: str = "new, home, history, later, liked or playlists"
+const PAGE_NAMES: str = "new, home, history, later or playlists"
 
 /// Bad keys and values are named in `problems`; the rest of the file still counts.
 fn read_settings(text: str) -> Settings {

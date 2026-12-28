@@ -7,7 +7,7 @@ reel controls the reel app, and opens it when it isn't running.
 
   reel open URL|ID          play a video
   reel search WORDS...      show what a search finds
-  reel show PAGE            new, home, history, later, liked or playlists
+  reel show PAGE            new, home, history, later or playlists
   reel channels             your subscriptions, one a line: how many new videos, id, name
   reel channel NAME|ID      show a channel
   reel subscribe [on|off]   to the channel on the page

@@ -3,7 +3,7 @@
 YouTube in a quiet window: your account, what's new from your subscriptions, no ads, one player. Written in [Blood](https://github.com/anomalyco/blood) for macOS.
 
 - **New:** what each channel you subscribe to put up since the last video of theirs you watched. When you haven't watched any of a subscription's latest videos, it shows the last two weeks. Mark a channel seen, here or on its own page, to clear it until its next video.
-- **Your library down the side:** history, Watch Later, liked videos, playlists, and every subscription with its count of new videos. For You has YouTube's recommendations.
+- **Your library down the side:** history, Watch Later, playlists, and every subscription with its count of new videos. For You has YouTube's recommendations.
 - **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
 - **Account:** reel is for one signed in person. The lists come through a code sign in, the way a TV does it (`~/Library/Application Support/reel/account.json`, which only you can read). The video plays through YouTube's own page, which has a login of its own in reel's WebKit store. `reel signout` forgets both.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
@@ -20,7 +20,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 | I | the panel beside the video, and away again |
 | ← → | back or on by `skip` seconds |
 | Esc | leave full screen, then the panel, then the video, which plays on, then the page |
-| ⌘1 to ⌘6 | New, For You and the library, in the order of the side |
+| ⌘1 to ⌘5 | New, For You and the library, in the order of the side |
 | ⌘F, ⌘R | search, and ask YouTube again |
 
 The play, next and previous media keys work too, as do headphones and Control Center.

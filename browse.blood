@@ -125,7 +125,6 @@ fn side_bar(mut v: ui.View<Msg>, s: App) {
             side_heading(mut v, s, "library", "Library")
             place_row(mut v, s, "History", "clock.arrow.circlepath", .History, 0)
             place_row(mut v, s, "Watch Later", "clock", .Later, 0)
-            place_row(mut v, s, "Liked", "hand.thumbsup", .Liked, 0)
             place_row(mut v, s, "Playlists", "list.bullet", .Playlists, 0)
             if !s.channels.is_empty() { side_heading(mut v, s, "subscriptions", "Subscriptions") }
             for c in s.channels {
@@ -202,7 +201,6 @@ fn App.heading(s: App) -> (str, str) {
         .Home => ("For You", "")
         .History => ("History", "")
         .Later => ("Watch Later", "")
-        .Liked => ("Liked", "")
         .Playlists => ("Playlists", "")
         .Search => ("Results for ${s.shown_query.trim()}", "")
         .Channel => if find_channel(s.channels, s.place.id) is .Some(c) { (c.name.clone(), s.news_of(c)) } else { (s.place.title.clone(), "") }
@@ -348,7 +346,7 @@ fn page(mut v: ui.View<Msg>, s: App) {
 }
 
 /// The places in the side, in its order, for command and a digit.
-const PLACES: [Feed; 6] = [.New, .Home, .History, .Later, .Liked, .Playlists]
+const PLACES: [Feed; 5] = [.New, .Home, .History, .Later, .Playlists]
 
 fn search_field() -> ui.Id { ui.key("root").child("browse").child("side").child("find").child("search") }
 
@@ -400,7 +398,7 @@ test "a card opens its video, and the name on it opens the channel" {
         assert video.video is .Some(v) && v.id == "dQw4w9WgXcQ"
         let channel = clicked(252.0, 256.0)
         assert channel.video.is_none() && channel.feed is .Channel && channel.place.id == "UCr"
-        let side = clicked(80.0, 319.0)
+        let side = clicked(80.0, 288.0)
         assert side.feed is .Channel && side.place.id == "UCa"
         let new = clicked(80.0, 63.0)
         assert new.feed is .New
