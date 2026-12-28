@@ -225,7 +225,9 @@ fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
     let small = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
     let c = find_channel(s.channels, s.place.id) ?? Channel { id: s.place.id.clone(), name: s.place.title.clone() }
     let own = s.feed is .Channel
-    let room = w - 2.0 * EDGE - (if own { 190.0 } else if s.feed is .New { 160.0 } else { 0.0 })
+    let news = own && s.fresh(c) > 0
+    let undo = (own || s.feed is .New) && s.before.is_some()
+    let room = w - 2.0 * EDGE - (if own { 190.0 } else if s.feed is .New { 105.0 } else { 0.0 }) - (if news { 95.0 } else { 0.0 }) - (if undo { 65.0 } else { 0.0 })
     v.row("head", ui.Box { align: .Center, gap: 14.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 2.0, specified: true } }) { mut v =>
         if own { avatar(mut v, s, c, 48.0) }
         v.col("words", ui.Box { gap: 3.0 }) { mut v =>
@@ -234,10 +236,9 @@ fn page_head(mut v: ui.View<Msg>, s: App, w: f32) {
             v.text_box("title", name, .Fill, .Hug, big)
             if !line.is_empty() { v.text_box("about", line, .Fill, .Hug, small) }
         }
-        if s.feed is .New {
-            if s.before.is_some() { word_button(mut v, "undo", "Undo", .UndoDismiss) }
-            if !s.sections.is_empty() { word_button(mut v, "seen", "Mark all seen", .Dismiss("")) }
-        }
+        if undo { word_button(mut v, "undo", "Undo", .UndoDismiss) }
+        if s.feed is .New && !s.sections.is_empty() { word_button(mut v, "seen", "Mark all seen", .Dismiss("")) }
+        if news { word_button(mut v, "seen", "Mark seen", .Dismiss(c.id.clone())) }
         if own && s.signed_in {
             subscribe_button(mut v, c.subscribed)
         }
