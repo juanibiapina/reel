@@ -166,7 +166,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "pause" => if !watching { idle } else if s.play.playing { .Do(.TogglePlay) } else { .Say("") }
         "toggle" => if watching { .Do(.TogglePlay) } else { idle }
         "seek" => if !watching { idle } else { match seek_target(rest, s.play.time) { .Some(t) => .Do(.GoTo(t)), .None => .No("Seek to a time such as 1:23, or by +30 or -30.") } }
-        "full" => if !watching { idle } else if (rest == "on" && s.stage.full) || (rest == "off" && !s.stage.full) { .Say("") }
+        "full" => if !watching { idle } else if s.silent { .No("The test copy stays in its window.") } else if s.play.over && !s.stage.full { .No("The video is over.") } else if (rest == "on" && s.stage.full) || (rest == "off" && !s.stage.full) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.ToggleFull) } else { .No("Full screen is on or off.") }
         "panel" => if !watching { idle } else if (rest == "on" && s.beside.open && !s.aside) || (rest == "off" && (s.aside || !s.beside.open)) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Panel) }

@@ -1,0 +1,215 @@
+/// When a video is over: its picture moves up and stays, the panel comes in beside it to like it or say
+/// something, and a row of videos to go on to rises under it. Nothing starts by itself.
+namespace reel
+
+/// How long before its end the videos to follow and the comments are asked for, so they are there in time.
+const NEARLY_OVER: f64 = 30.0
+/// How many of the channel's videos to ask for, enough that some are left once the watched ones go last.
+const MORE_OF_CHANNEL: u64 = 30
+/// The most shown, which is a row on a wide display.
+const MOST_NEXT: u64 = 9
+const NEXT_HEAD: f32 = 40.0
+/// Its cards are smaller than on a page, to leave the picture more.
+const NEXT_MIN: f32 = 190.0
+
+/// Whether the open video has ended with the window on it.
+fn App.ended(s: App) -> bool { s.watching() && s.play.over && s.refusal.is_empty() }
+
+/// Moves everything to its place at the end of the video, or back when it plays again.
+fn App.follow_ending(mut s: App) {
+    if s.ended() == s.parted { return }
+    s.parted = !s.parted
+    s.part.retarget(if s.parted { 1.0 } else { 0.0 }, .Spring(settling(560)), s.now, 0.0005)
+    if s.parted && !s.beside.open && s.size.w >= WIDE { s.show_panel(true); s.beside.lent = true }
+    // Words not posted yet are a reason to keep it.
+    else if !s.parted && s.beside.lent { if s.beside.draft.trim().is_empty() { s.show_panel(false) }; s.beside.lent = false }
+}
+
+/// The room of the row under the picture: its width, how many cards it has and how wide each is.
+fn next_row(s: App) -> (f32, u64, f32) {
+    let across = if s.beside.open && s.size.w >= WIDE { s.size.w - PANEL } else { s.size.w }
+    let n = std.num.max(((across - 2.0 * EDGE + GAP) / (NEXT_MIN + GAP)).to_u64(), 1)
+    (across, n, (across - 2.0 * EDGE - GAP * (n - 1).to_f32()) / n.to_f32())
+}
+
+fn next_height(s: App) -> f32 {
+    let (_, _, w) = next_row(s)
+    NEXT_HEAD + w * 9.0 / 16.0 + CAPTION
+}
+
+/// What is left of `room` for the picture above the row.
+fn above_next(s: App, room: Rect) -> Rect {
+    Rect { x: EDGE, y: EDGE, w: (room.w - 2.0 * EDGE).max(1.0), h: (room.h - next_height(s) - 2.0 * EDGE).max(80.0) }
+}
+
+/// Asks once for the channel's videos when the open one is nearly over.
+fn App.prepare_ending(mut s: App) {
+    if s.beside.ending || !(s.play.over || (s.play.duration > 0.0 && s.play.time >= s.play.duration - NEARLY_OVER)) { return }
+    let .Some(d) = s.beside.details.clone() else { return }
+    s.beside.ending = true
+    if d.channel.id.is_empty() { s.beside.uploads = .Some([]) }
+    else { s.jobs.push(.Following { video: d.id.clone(), channel: d.channel.id.clone(), locale: s.locale() }) }
+    s.need_tab()
+}
+
+/// `videos` is `None` when YouTube didn't answer, which leaves what the library knows of the channel.
+fn App.hear_following(mut s: App, video: str, videos: Option<Vec<Video>>) {
+    if !s.on_screen(video) { return }
+    let .Some(d) = s.beside.details.clone() else { return }
+    s.beside.uploads = .Some(videos.clone() ?? (if find_channel(s.channels, d.channel.id) is .Some(c) { c.uploads.clone() } else { [] }))
+    s.want_pictures()
+}
+
+/// The videos not watched yet, then the others, each in the order they came, without the open one.
+fn App.unwatched_first(s: App, videos: Vec<Video>) -> Vec<Video> {
+    let out: Vec<Video> = []
+    for seen in [false, true] {
+        for v in videos {
+            let watched = s.progress(v)
+            if (watched >= 90) == seen && !s.on_screen(v.id) && out.len() < MOST_NEXT { out.push(Video { watched, ..v.clone() }) }
+        }
+    }
+    out
+}
+
+/// What to go on to: more of the open video's channel, and where that runs out, what YouTube relates to it.
+fn App.following(s: App) -> Vec<Video> {
+    let .Some(d) = s.beside.details else { return [] }
+    let out = s.unwatched_first(s.beside.uploads ?? [])
+    let others: Vec<Video> = []
+    for v in d.related { if d.channel.id.is_empty() || v.channel_id != d.channel.id { others.push(v.clone()) } }
+    for v in s.unwatched_first(others) { if out.len() < MOST_NEXT { out.push(v.clone()) } }
+    out
+}
+
+/// The row under the picture. It rises from the bar, each card a little after the one before it.
+fn next_videos(mut v: ui.View<Msg>, s: App) {
+    let .Some(d) = s.beside.details else { return }
+    let t = s.part.sample(s.now).x
+    // In a narrow window the panel has this place.
+    if !s.ended() || t <= 0.0 || (s.beside.open && s.size.w < WIDE) { return }
+    let (across, n, w) = next_row(s)
+    let h = next_height(s)
+    let videos = s.following()
+    let own = !(s.beside.uploads ?? []).is_empty()
+    let shut = v.style(ui.Style { clip_children: true })
+    v.stack("next", at(Rect { y: s.size.h - BAR - h * t })) { mut v =>
+        v.stack("room", ui.Box { w: .Fixed(across), h: .Fixed(h * t), style: shut }) { mut v =>
+            v.col("rows", ui.Box { pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed(NEXT_HEAD), align: .Center, gap: 10.0 }) { mut v =>
+                    if s.beside.uploads.is_some() {
+                        let says = fitted(mut v, if own { "More from ${d.channel.name}" } else { "Related" }, 15.0, ui.FACE_SEMIBOLD, across - 2.0 * EDGE - 110.0)
+                        v.text_box("title", says, .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, 0.95))
+                        if own { word_button(mut v, "all", "All videos", .Visit(.Channel, Place { id: d.channel.id.clone(), title: d.channel.name.clone() })) }
+                    }
+                }
+                if s.beside.uploads.is_none() { blank_row(mut v, 0, n, w) }
+                else {
+                    v.row("cards", ui.Box { gap: GAP }) { mut v =>
+                        for i in 0..std.num.min(videos.len(), n) {
+                            let late = (1.0 - (t * 1.6 - i.to_f32() * 0.6 / n.to_f32())).max(0.0).min(1.0)
+                            v.col_at("place", i, ui.Box { w: .Fixed(w), pad: ui.Insets { left: 0.0, top: 90.0 * late, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                                card(mut v, s, videos[i], w, !own || videos[i].channel_id != d.channel.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ended_app() -> App {
+    let s = open_app()
+    s.signed_in = true
+    s.play = Playback { seen: true, over: true, time: 600.0, duration: 600.0 }
+    let related: Vec<Video> = [Video { id: "aaaaaaaaaaa", channel_id: "UCr" }, Video { id: "bbbbbbbbbbb", channel_id: "UCb" }]
+    s.hear_details(Details { id: "dQw4w9WgXcQ", channel: Channel { id: "UCr", name: "Rick" }, related })
+    s.prepare_ending()
+    s
+}
+
+test "after a video come its channel's others, the unwatched first, and then what is related from elsewhere" {
+    let s = ended_app()
+    s.prepare_ending()
+    let asked: u64 = 0
+    for j in s.jobs { if j is .Following { channel, .. } && channel == "UCr" { asked += 1 } }
+    assert asked == 1
+    s.watched.insert("new", 100)
+    s.watched.insert("begun", 40)
+    s.hear_following("dQw4w9WgXcQ", .Some([upload("new", 0, ""), upload("dQw4w9WgXcQ", 0, ""), upload("begun", 0, ""), upload("old", 0, "")]))
+    assert [v.id.clone() for v in s.following()] == ["begun", "old", "new", "bbbbbbbbbbb"]
+}
+
+test "when YouTube doesn't answer, the library's videos of the channel are there" {
+    let s = ended_app()
+    s.channels = [Channel { id: "UCr", uploads: [upload("a", 0, "")] }]
+    s.hear_following("another", .Some([upload("z", 0, "")]))
+    assert s.beside.uploads.is_none()
+    s.hear_following("dQw4w9WgXcQ", .None)
+    assert s.following()[0].id == "a"
+}
+
+/// The end with everything in its place.
+fn settled_end() -> App {
+    let s = ended_app()
+    s.hear_following("dQw4w9WgXcQ", .Some([Video { id: "e4TFD2PfVPw", channel_id: "UCr" }]))
+    s.follow_ending()
+    s.part = ui.motion.Track.rest(1.0)
+    s.beside.slide = ui.motion.Track.rest(1.0)
+    s
+}
+
+test "at the end the picture stays in view, clear of the panel and of the videos under it" {
+    for size in [Rect { w: 1120.0, h: 700.0 }, Rect { w: 2048.0, h: 1122.0 }, Rect { w: 620.0, h: 700.0 }] {
+        for aspect in [1.777778f32, 0.5625] {
+            let s = settled_end()
+            s.size = size
+            s.beside.open = size.w >= WIDE
+            if !s.beside.open { s.beside.slide = ui.motion.Track.rest(0.0) }
+            s.play.aspect = aspect
+            let r = picture_rect(s)
+            assert (r.w / r.h - aspect).abs() < 0.01 && r.h >= 200.0
+            assert r.y + r.h <= size.h - BAR - next_height(s) && (!s.beside.open || r.x + r.w <= panel_rect(s).x)
+        }
+    }
+}
+
+test "the panel that came with the end goes when the video plays again, unless something is written in it" {
+    provide { Av } {
+        let s = settled_end()
+        assert s.beside.open && !s.left().panel
+        s.play.over = false
+        s.follow_ending()
+        assert !s.beside.open
+        let writing = settled_end()
+        writing.beside.draft = "nice"
+        writing.play.over = false
+        writing.follow_ending()
+        assert writing.beside.open
+        // One that was open already is not the end's to close.
+        let mine = ended_app()
+        mine.beside.open = true
+        mine.follow_ending()
+        mine.play.over = false
+        mine.follow_ending()
+        assert mine.beside.open
+        let next = settled_end()
+        let _ = told(mut next, .Open(Video { id: "e4TFD2PfVPw" }))
+        assert !next.beside.open && next.watching()
+    }
+}
+
+test "a card at the end plays, a click on the picture or space plays the same again, and escape goes to the lists" {
+    provide { Av } {
+        let s = settled_end()
+        after(mut s, 150.0, 500.0, .Char { ch: 'x' })
+        assert s.on_screen("e4TFD2PfVPw") && s.play.playing && !s.ended()
+        let again = settled_end()
+        after(mut again, 360.0, 420.0, .Space)
+        assert again.on_screen("dQw4w9WgXcQ") && again.play.playing && again.play.time == 0.0
+        let out = settled_end()
+        let _ = told(mut out, .Back)
+        assert out.aside
+    }
+}

@@ -249,6 +249,10 @@ fn App.want_pictures(mut s: App) {
         if s.beside.tab is .Comments { for c in s.beside.comments { if !c.avatar.is_empty() { need.push(c.avatar.clone()) } } }
         if s.beside.tab is .Related { for v in d.related { need.push(v.picture_id()) } }
     }
+    if s.beside.ending {
+        if s.beside.details is .Some(d) && !d.channel.avatar.is_empty() { need.push(d.channel.avatar.clone()) }
+        for v in s.following() { need.push(v.picture_id()) }
+    }
     for id in need { if s.asked.insert(id.clone()) { s.wanted.push(id.clone()) } }
 }
 

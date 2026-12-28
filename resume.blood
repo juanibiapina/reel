@@ -104,7 +104,7 @@ fn App.left(s: App) -> Left {
     Left {
         page: s.step(), trail: s.trail.clone(), video: s.video.clone()
         at: if s.play.over { 0 } else { s.marked_at.to_u64() }
-        playing: s.play.playing, aside: s.aside, panel: s.beside.open, tab: s.beside.tab
+        playing: s.play.playing, aside: s.aside, panel: s.beside.open && !s.beside.lent, tab: s.beside.tab
     }
 }
 

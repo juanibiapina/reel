@@ -15,6 +15,8 @@ enum Job {
     Details { video: str, locale: Locale }
     Comments { video: str, at: str, parent: str, locale: Locale }
     Transcript { video: str }
+    /// More of the channel of a video that is about to end.
+    Following { video: str, channel: str, locale: Locale }
     Rate { video: str, to: Rating, locale: Locale }
     LikeComment { video: str, comment: str, on: bool, locale: Locale }
     Shelves { video: str, locale: Locale }
@@ -32,6 +34,7 @@ enum News {
     Details { details: Details }
     Comments { video: str, at: str, parent: str, more: str, found: Vec<Comment> }
     Transcript { video: str, lines: Option<Vec<Line>> }
+    Following { video: str, videos: Option<Vec<Video>> }
     Shelves { video: str, shelves: Vec<Shelf> }
     /// Something about the open video didn't work. The panel had already shown it as done, so `then` finds
     /// out how it is, or `comment` is the one whose like is taken back.
@@ -84,6 +87,11 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
         .Transcript { video } => {
             let lines = try { Option<Vec<Line>>.Some(fetch_transcript(video)?) } catch { _ => Option<Vec<Line>>.None }
             tell(news, .Transcript { video, lines })
+        }
+        .Following { video, channel, locale } => {
+            let found: Vec<Video> = []
+            let whole = try { load_feed(.Channel, "", locale, Place { id: channel.clone() }, MORE_OF_CHANNEL) { move page => for v in page { found.push(v.clone()) } }?; true } catch { _ => false }
+            tell(news, .Following { video, videos: if whole { .Some(move found) } else { .None } })
         }
         .Rate { video, to, locale } => try { rate(video, to, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .Some(.Details { video: video.clone(), locale: locale.clone() }), comment: "" }) }
         .LikeComment { video, comment, on, locale } => try { like_comment(video, comment, on, locale)? } catch { t => tell(news, .NotDone { video: video.clone(), trouble: t, then: .None, comment: comment.clone() }) }

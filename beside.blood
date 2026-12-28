@@ -17,6 +17,11 @@ struct Beside {
     tab: Tab = .Comments
     details: Option<Details> = .None
     said: Transcript = Transcript {}
+    /// Whether the channel's videos were asked for, to follow the open one, and what came.
+    ending: bool = false
+    /// The panel came with the end of the video, and goes with it.
+    lent: bool = false
+    uploads: Option<Vec<Video>> = .None
     comments: Vec<Comment> = []
     newest: bool = false
     /// Where the next comments start, and whether they are on their way.
@@ -47,15 +52,25 @@ fn panel_rect(s: App) -> Rect {
     Rect { x: 0.0, y: picture, w: s.size.w, h: h - picture }
 }
 
+/// What the panel leaves of the window when it is all the way open.
+fn beside_panel(s: App) -> Rect {
+    let p = panel_rect(s)
+    if s.size.w >= WIDE { Rect { w: s.size.w - p.w, h: p.h } } else { Rect { w: s.size.w, h: p.y } }
+}
+
 /// The picture's place, on its way between the whole window and what the panel leaves of it.
 fn picture_rect(s: App) -> Rect {
     if s.aside { return player_picture(s) }
     let whole = Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }.fit(s.play.aspect)
     let t = s.beside.slide.sample(s.now).x
-    if t <= 0.0 { return whole }
-    let p = panel_rect(s)
-    let left = if s.size.w >= WIDE { Rect { w: s.size.w - p.w, h: p.h } } else { Rect { w: s.size.w, h: p.y } }
-    whole.mix(left.fit(s.play.aspect), t)
+    let beside = beside_panel(s)
+    let now = whole.mix(beside.fit(s.play.aspect), t)
+    let part = s.part.sample(s.now).x
+    if part <= 0.0 { return now }
+    // In a narrow window the panel is where the row would be.
+    let all = Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }
+    let apart = above_next(s, all).fit(s.play.aspect).mix((if s.size.w >= WIDE { above_next(s, beside) } else { beside }).fit(s.play.aspect), t)
+    now.mix(apart, part)
 }
 
 fn App.see_writing(mut s: App, keyboard: ui.Id) { s.beside.writing = keyboard == search_field() || (if s.video is .Some(v) { keyboard == draft_field(v.id) } else { false }) }
@@ -63,6 +78,7 @@ fn App.see_writing(mut s: App, keyboard: ui.Id) { s.beside.writing = keyboard ==
 fn App.show_panel(mut s: App, on: bool) {
     if s.beside.open == on { return }
     s.beside.open = on
+    s.beside.lent = false
     s.beside.slide.retarget(if on { 1.0 } else { 0.0 }, .Spring(settling(320)), s.now, 0.0005)
     s.need_tab()
 }
@@ -70,7 +86,7 @@ fn App.show_panel(mut s: App, on: bool) {
 /// Comments and the transcript are asked for once somebody looks at them.
 fn App.need_tab(mut s: App) {
     if s.beside.open && s.beside.tab is .Transcript { s.ask_transcript() }
-    if s.beside.open && s.beside.tab is .Comments && s.beside.comments.is_empty() && !s.beside.fetching && s.beside.details is .Some(d) {
+    if (s.beside.open || s.beside.ending) && s.beside.tab is .Comments && s.beside.comments.is_empty() && !s.beside.fetching && s.beside.details is .Some(d) {
         let at = if s.beside.newest && !d.newest.is_empty() { d.newest.clone() } else { d.top.clone() }
         if !at.is_empty() { s.ask_comments(at, "") }
     }

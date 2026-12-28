@@ -145,7 +145,8 @@ fn bar(mut v: ui.View<Msg>, s: App) {
         v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
             icon_button(mut v, "back", "Back", "chevron.left", .Back)
             let on = s.play.playing
-            icon_button(mut v, "play", if on { "Pause" } else { "Play" }, if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
+            let over = s.play.over
+            icon_button(mut v, "play", if over { "Play again" } else if on { "Pause" } else { "Play" }, if over { "arrow.counterclockwise" } else if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
             v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
             scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, s.peek, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
@@ -170,6 +171,7 @@ fn watch(mut v: ui.View<Msg>, s: App) {
     v.stack("tap", at(r)) { mut v =>
         v.stack("area", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v => v.on_click(.Tap) }
     }
+    next_videos(mut v, s)
     panel(mut v, s)
     bar(mut v, s)
 }

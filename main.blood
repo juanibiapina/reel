@@ -35,6 +35,8 @@ struct App {
     /// The socket `reel COMMAND` calls on, and whether someone is on the line.
     control_fd: i32 = -1
     called: bool = false
+    /// The copy for testing, which must not cover the display of whoever is at work there.
+    silent: bool = false
     settings: Settings = Settings {}
     volume: u64 = 100
     home: str = ""
@@ -87,6 +89,9 @@ struct App {
     refusal: str = ""
     stage: Stage = Stage {}
     beside: Beside = Beside {}
+    /// How far everything is in its place around a video that is over, from 0 to 1, and whether it should be.
+    part: ui.motion.Track = ui.motion.Track.rest(0.0)
+    parted: bool = false
     /// Where on the bar's line the pointer is.
     peek: Option<f64> = .None
     tapped_ns: u64 = 0
@@ -205,10 +210,12 @@ fn App.fit_stream(mut s: App) needs { Av } {
 
 fn App.open_video(mut s: App, video: Video, at: f64, playing: bool) needs { Av } {
     // From one video to the next the panel stays as it was.
+    if s.beside.lent { s.show_panel(false) }
     let open = s.beside.open
     let tab = s.beside.tab
+    let slide = if s.video.is_some() { s.beside.slide } else { ui.motion.Track.rest(if open { 1.0 } else { 0.0 }) }
     if s.video.is_some() { s.close_video() }
-    s.beside = Beside { open, tab, slide: ui.motion.Track.rest(if open { 1.0 } else { 0.0 }) }
+    s.beside = Beside { open, tab, slide }
     s.jobs.push(.Details { video: video.id.clone(), locale: s.locale() })
     s.marked_at = at
     s.fit_stream()
@@ -347,12 +354,16 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             }
         }
         .TapAlone(at) => { if s.tap_waits && s.tapped_ns == at { s.tap_waits = false; cmds.send(.TogglePlay) } }
-        .ToggleFull => { s.flip(); Av.cursor_hidden(if s.stage.full { 1 } else { 0 }) }
+        .ToggleFull => {
+            if !s.stage.full && (s.silent || s.play.over) { return }
+            s.flip()
+            Av.cursor_hidden(if s.stage.full { 1 } else { 0 })
+        }
         .Watch => s.aside = false
         .Stop => { if s.stage.full { s.flip() }; s.close_video() }
         .Back => {
             if s.stage.full { s.flip() }
-            else if s.watching() && s.beside.open { s.show_panel(false) }
+            else if s.watching() && s.beside.open && !s.beside.lent { s.show_panel(false) }
             else if s.watching() { s.step_aside() }
             else {
                 let step = s.trail.pop() catch { _ => return }
@@ -364,7 +375,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .GoTo(t) => s.go_to(t)
         .Volume(n) => { s.volume = n; Av.volume(n) }
         .Reload => {} // the window loop reads the file
-        .Seek(by) => s.go_to(s.play.time + by)
+        .Seek(by) => if !(s.play.over && by > 0.0) { s.go_to(s.play.time + by) }
     }
 }
 
@@ -426,6 +437,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         .Details { details } => s.hear_details(move details)
         .Comments { video, at, parent, more, found } => s.hear_comments(video, at, parent, more, found)
         .Transcript { video, lines } => s.hear_transcript(video, lines)
+        .Following { video, videos } => s.hear_following(video, videos)
         .Shelves { video, shelves } => if s.on_screen(video) { s.beside.shelves = shelves }
         .NotDone { video, trouble, then, comment } => {
             if !s.on_screen(video) { return }
@@ -476,6 +488,15 @@ fn App.follow(mut s: App) needs { Av } {
     }
     if (s.play.seen && (s.play.time - s.marked_at).abs() >= 20.0) || (s.play.over && !before.over) || (before.playing && !s.play.playing) { s.mark() }
 
+    if s.play.over && !before.over && s.video is .Some(video) {
+        s.watched.insert(video.id.clone(), 100)
+        s.arrange()
+        // What there is to do now is in the window.
+        if s.stage.full { s.flip(); Av.cursor_hidden(0) }
+    }
+    s.prepare_ending()
+    s.follow_ending()
+
     if s.beside.posting { s.hear_posted(Av.posted()) }
     s.fit_stream()
 
@@ -519,7 +540,7 @@ fn see_window(mut s: App, mut r: ui.app.Runner<Win, Msg>) {
 }
 
 fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
-    let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in }
+    let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in, silent: std.sys.Env.var("REEL_SILENT").is_some() }
     s.marks = load_marks(s.home)
     s.apply(load_settings())
     if signed_in {
@@ -554,7 +575,7 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std
         for job in std.mem.take(mut s.quiet) { let _ = quiet.send(job.clone()) }
         for id in std.mem.take(mut s.wanted) { let _ = thumbs.send(id.clone()) }
         // The page draws the video by itself. The display's clock is only for reel's own motion.
-        Av.tick_run(if s.stage.grow.is_active(s.now) || s.beside.slide.is_active(s.now) || (s.reading() && s.beside.said.glide.is_active(s.now)) { 1 } else { 0 })
+        Av.tick_run(if s.stage.grow.is_active(s.now) || s.beside.slide.is_active(s.now) || s.part.is_active(s.now) || (s.reading() && s.beside.said.glide.is_active(s.now)) { 1 } else { 0 })
     }
     let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks)))
     for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }

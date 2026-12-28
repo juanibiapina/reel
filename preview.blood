@@ -17,7 +17,7 @@ fn shoot(mut s: App, path: str) needs { ui.WindowHost, Av, Net } {
                     if id.starts_with("https://") {
                         let pixels = try face(id)
                         if move pixels is .Ok(p) { s.faces.insert(id.clone(), w.upload_image(p, FACE.to_u64(), FACE.to_u64())) }
-                    } else if seen < 16 {
+                    } else if seen < 40 {
                         seen += 1
                         let pixels = try thumb(id)
                         if move pixels is .Ok(p) { s.thumbs.insert(id.clone(), w.upload_image(p, THUMB_W.to_u64(), THUMB_H.to_u64())) }
@@ -67,7 +67,7 @@ fn shoot_page(dir: str, library: Library, name: str, feed: Feed, place: Place, q
 /// A video with everything around it: chapters, links, comments and answers.
 const SPECIMEN: str = "XqEgo0AYT_s"
 
-fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
+fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32, ended: bool = false) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
     let window = Rect { w: width, h: 700.0 }
     let s = App { tick_fd: Av.tick_fd(), signed_in: true, opens_at: window, size: window, video: .Some(Video { id: SPECIMEN.clone() }), play: Playback { playing: true, time: 1352.0, duration: 2563.0 } }
     let details = fetch_details(SPECIMEN, Locale {}) catch { t => { std.sys.Stdio.eprintln("${name}: ${t.text()}"); return } }
@@ -85,6 +85,15 @@ fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32) needs { ui.Win
     }
     s.hear_details(move details)
     if tab is .Some(.Transcript) { s.hear_transcript(SPECIMEN, .Some(fetch_transcript(SPECIMEN) catch { t => { std.sys.Stdio.eprintln("${name}: ${t.text()}"); return } })) }
+    if ended {
+        s.video = .Some(Video { id: SPECIMEN.clone(), title: if s.beside.details is .Some(d) { d.title.clone() } else { "" } })
+        s.play = Playback { seen: true, over: true, time: 2563.0, duration: 2563.0 }
+        s.prepare_ending()
+        s.follow_ending()
+        s.part = ui.motion.Track.rest(1.0)
+        if s.beside.open { s.beside.slide = ui.motion.Track.rest(1.0) }
+        s.hear_following(SPECIMEN, if s.beside.details is .Some(d) { try { fetch_uploads(d.channel.id, Locale {})?.1 }.ok() } else { .None })
+    }
     s.jobs.clear()
     shoot(mut s, "${dir}/${name}.png")
 }
@@ -117,6 +126,8 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.S
     shoot_watch(dir, "about", .Some(.About), 1120.0)
     shoot_watch(dir, "related", .Some(.Related), 1120.0)
     shoot_watch(dir, "comments-narrow", .Some(.Comments), 620.0)
+    shoot_watch(dir, "ended", .None, 1120.0, true)
+    shoot_watch(dir, "ended-narrow", .None, 620.0, true)
     0
 }
 

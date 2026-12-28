@@ -13,7 +13,8 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
 - **Opens the way you left it:** the same page, with the way back from it, and the same video at its place, playing or paused, in the window or in the bar.
 - **Look around while it plays:** going back, or to any page, leaves the video playing in a bar under the lists. Click the bar to return to it. After 5 seconds there it streams at 480p or less. Back in the window the best quality returns within a minute, and the sound plays on through both changes.
-- **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is.
+- **When a video ends:** its picture moves up and stays in view. The panel comes in beside it, to like, save or comment, and a row of its channel's videos rises under it, what you haven't watched first. Nothing plays by itself, and playing it again puts everything back.
+- **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is. When the video ends it returns to the window.
 
 | Key | Does |
 |---|---|
@@ -70,6 +71,7 @@ reel --parse answer.json           # the videos in a saved answer
 | `browse.blood`, `watch.blood` | the two screens |
 | `library.blood` | your subscriptions, what is new from each, and how a page is laid out |
 | `beside.blood`, `details.blood` | the panel beside the video, and what YouTube knows of it |
+| `ending.blood` | the end of a video, and what to go on to |
 | `transcript.blood` | what is said in the video, and the list that goes along with it |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
