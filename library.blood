@@ -1,8 +1,7 @@
-/// The channels you follow, and what each one has put up since you last watched it. A channel is
-/// here when you subscribe to it, or have watched it more than once lately.
+/// The channels you subscribe to, and what each one has put up since you last watched it.
 namespace reel
 
-/// How many videos of the history are read: enough to know the channels, for about eight requests.
+/// How many videos of the history are read: enough to know what was watched, for about eight requests.
 const REMEMBER: u64 = 120
 /// How long the videos of a subscription stay new when none of its latest have been watched.
 const FORTNIGHT: u64 = 14 * 24 * 60
@@ -43,18 +42,12 @@ fn fetch_library(token: str, locale: Locale) -> Library needs { Net } fails { Tr
     Library { channels: follow(subscribed, history), history }
 }
 
-/// The channels watched last come first, then the other subscriptions as YouTube sorts them.
+/// The subscriptions watched last come first, then the others as YouTube sorts them.
 fn follow(subscribed: Vec<Channel>, history: Vec<Video>) -> Vec<Channel> {
-    let times: Map<str, u64> = Map.new()
-    for v in history { if !v.channel_id.is_empty() { times.insert(v.channel_id.clone(), (times.lookup(v.channel_id) ?? 0) + 1) } }
     let out: Vec<Channel> = []
     let known: Set<str> = Set.new()
     for v in history {
-        if v.channel_id.is_empty() || known.contains(v.channel_id) { continue }
-        let mine = find_channel(subscribed, v.channel_id)
-        if mine is .None && (times.lookup(v.channel_id) ?? 0) < 2 { continue }
-        known.insert(v.channel_id.clone())
-        out.push(mine ?? Channel { id: v.channel_id.clone(), name: v.channel.clone() })
+        if find_channel(subscribed, v.channel_id) is .Some(c) && known.insert(c.id.clone()) { out.push(c) }
     }
     for c in subscribed { if known.insert(c.id.clone()) { out.push(c.clone()) } }
     out
@@ -161,13 +154,13 @@ fn age(detail: str) -> Option<u64> {
 fn App.progress(s: App, v: Video) -> u64 { std.num.max(v.watched, s.watched.lookup(v.id) ?? 0) }
 
 /// How many of a channel's uploads, from the newest, came after the last one watched or dismissed. With
-/// neither, those of the last two weeks for a subscription, and none for a channel only passed by.
+/// neither, those of the last two weeks.
 fn App.fresh(s: App, c: Channel) -> u64 {
     let recent: u64 = 0
     let dismissed = s.marks.dismissed_at(c.id)
     for i in 0..c.uploads.len() {
         if s.progress(c.uploads[i]) > 0 || c.uploads[i].id == dismissed { return i }
-        if c.subscribed && (age(c.uploads[i].detail) ?? std.u64.MAX) <= FORTNIGHT { recent = i + 1 }
+        if (age(c.uploads[i].detail) ?? std.u64.MAX) <= FORTNIGHT { recent = i + 1 }
     }
     recent
 }
@@ -177,7 +170,7 @@ fn App.news_of(s: App, c: Channel) -> str {
     let n = s.fresh(c)
     let last = if n < c.uploads.len() && s.progress(c.uploads[n]) > 0 { c.uploads[n].title.clone() } else { "" }
     if n < c.uploads.len() && c.uploads[n].id == s.marks.dismissed_at(c.id) && last.is_empty() { return if n == 0 { "Up to date" } else { "${n} new" } }
-    if last.is_empty() { if !c.subscribed { "You haven't watched any of the latest" } else if n == 0 { "Nothing in the last two weeks" } else { "${n} in the last two weeks" } }
+    if last.is_empty() { if n == 0 { "Nothing in the last two weeks" } else { "${n} in the last two weeks" } }
     else if n == 0 { "Up to date. You last watched ${last}" }
     else { "${n} new since ${last}" }
 }
@@ -310,18 +303,22 @@ fn App.hear_uploads(mut s: App, id: str, name: str, avatar: str, videos: Vec<Vid
 }
 
 fn App.hear_subscribed(mut s: App, place: Place, on: bool) {
-    let known = false
-    for i in 0..s.channels.len() { if s.channels[i].id == place.id { s.channels[i].subscribed = on; known = true } }
-    for i in 0..s.coming.len() { if s.coming[i].id == place.id { s.coming[i].subscribed = on } }
-    if !known && on {
-        let uploads = if s.feed is .Channel && s.place.id == place.id { s.videos.clone() } else { [] }
-        let all: Vec<Channel> = [Channel { id: place.id.clone(), name: place.title.clone(), subscribed: true, uploads }]
-        for c in s.channels { all.push(c.clone()) }
-        s.channels = move all
-    }
+    let uploads = if s.feed is .Channel && s.place.id == place.id { s.videos.clone() } else { [] }
+    let c = find_channel(s.channels, place.id) ?? Channel { id: place.id.clone(), name: place.title.clone(), subscribed: true, uploads }
+    s.channels = with_channel(s.channels, c, on)
+    // A check under way ends by replacing the list, so its list changes too.
+    if s.checking > 0 { s.coming = with_channel(s.coming, c, on) }
     if s.beside.details is .Some(d) && d.channel.id == place.id { s.beside.details = .Some(Details { channel: Channel { subscribed: on, ..d.channel.clone() }, ..d.clone() }) }
     s.keep_library = true
     s.arrange()
+}
+
+/// The list with `c` in it, first when it is new there, or without it.
+fn with_channel(channels: Vec<Channel>, c: Channel, on: bool) -> Vec<Channel> {
+    if on && find_channel(channels, c.id) is .Some(_) { return channels.clone() }
+    let out: Vec<Channel> = if on { [c.clone()] } else { [] }
+    for x in channels { if x.id != c.id { out.push(x.clone()) } }
+    out
 }
 
 /// YouTube says 10 for anything from a glance up, and people leave before the credits.
@@ -348,8 +345,6 @@ test "a subscription never watched is new for two weeks" {
     let s = App { tick_fd: 0 }
     let c = Channel { id: "UC1", subscribed: true, uploads: [upload("a", 0, "1d ago"), upload("b", 0, "2w ago"), upload("c", 0, "1mo ago")] }
     assert s.fresh(c) == 2 && s.news_of(c) == "2 in the last two weeks"
-    c.subscribed = false
-    assert s.fresh(c) == 0
 }
 
 test "a dismissed channel is new again with its next video, and dismissing can be undone" {
@@ -363,13 +358,23 @@ test "a dismissed channel is new again with its next video, and dismissing can b
     assert s.fresh(c) == 2 && s.sections.len() == 1
 }
 
-test "the library is what you subscribe to and what you watched twice" {
+test "the library is what you subscribe to, the last watched first" {
     let subs: Vec<Channel> = [Channel { id: "UCa", subscribed: true }, Channel { id: "UCb", subscribed: true }]
     let history: Vec<Video> = []
     for id in ["UConce", "UCtwice", "UCb", "UCtwice"] { history.push(Video { id: "v", channel: "N", channel_id: id.clone() }) }
     let ids = ""
     for c in follow(subs, history) { ids.push("${c.id} ") }
-    assert ids == "UCtwice UCb UCa "
+    assert ids == "UCb UCa "
+}
+
+test "subscribing and unsubscribing change the list, also while it is being checked" {
+    let old = Channel { id: "UCa", subscribed: true }
+    let s = App { tick_fd: 0, channels: [old.clone()], coming: [old.clone()], checking: 1 }
+    s.hear_subscribed(Place { id: "UCb", title: "Bea" }, true)
+    s.hear_subscribed(Place { id: "UCa" }, false)
+    assert s.channels.len() == 1 && s.channels[0].name == "Bea" && s.channels[0].subscribed
+    s.hear_uploads("UCa", "", "", [])
+    assert s.channels.len() == 1 && s.channels[0].id == "UCb"
 }
 
 test "the A-Z tabs are the subscriptions" {

@@ -8,7 +8,7 @@ reel controls the reel app, and opens it when it isn't running.
   reel open URL|ID          play a video
   reel search WORDS...      show what a search finds
   reel show PAGE            new, home, continue, history, later, liked or playlists
-  reel channels             your channels, one a line: how many new videos, id, name
+  reel channels             your subscriptions, one a line: how many new videos, id, name
   reel channel NAME|ID      show a channel
   reel subscribe [on|off]   to the channel on the page
   reel list                 the videos on the page, one a line: id, length, channel, title
@@ -133,7 +133,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             for c in s.channels { out.push("${s.fresh(c)}\t${c.id}\t${c.name}\n") }
             .Say(out)
         }
-        "channel" => match channel_named(s, rest.trim()) { .Some(place) => .Do(.Visit(.Channel, place)), .None => .No("None of your channels is called that. reel channels lists them.") }
+        "channel" => match channel_named(s, rest.trim()) { .Some(place) => .Do(.Visit(.Channel, place)), .None => .No("None of your subscriptions is called that. reel channels lists them.") }
         "subscribe" => {
             let on = find_channel(s.channels, s.place.id) is .Some(c) && c.subscribed
             if !(s.feed is .Channel) { .No("Show a channel first, with reel channel.") }

@@ -128,7 +128,7 @@ fn side_bar(mut v: ui.View<Msg>, s: App) {
             place_row(mut v, s, "Watch Later", "clock", .Later, 0)
             place_row(mut v, s, "Liked", "hand.thumbsup", .Liked, 0)
             place_row(mut v, s, "Playlists", "list.bullet", .Playlists, 0)
-            if !s.channels.is_empty() { side_heading(mut v, s, "channels", "Channels") }
+            if !s.channels.is_empty() { side_heading(mut v, s, "subscriptions", "Subscriptions") }
             for c in s.channels {
                 let n = s.fresh(c)
                 side_row(mut v, s, c.id, c.name, n, s.feed is .Channel && s.place.id == c.id, n > 0, .Visit(.Channel, Place { id: c.id.clone(), title: c.name.clone() })) { mut v => avatar(mut v, s, c, 20.0) }
@@ -199,7 +199,7 @@ fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32) {
 /// What a page is called, and what there is to say about it.
 fn App.heading(s: App) -> (str, str) {
     match s.feed {
-        .New => ("New", if s.reading || s.checking > 0 { "Checking your channels" } else { "What your channels put up since you last watched them" })
+        .New => ("New", if s.reading || s.checking > 0 { "Checking your subscriptions" } else { "What your subscriptions put up since you last watched them" })
         .Home => ("For You", "")
         .Continue => ("Continue Watching", "")
         .History => ("History", "")
@@ -294,7 +294,7 @@ fn waiting(mut v: ui.View<Msg>, about: str = "") {
 /// What a page with nothing on it says.
 fn App.nothing(s: App) -> str {
     match s.feed {
-        .New => "You're up to date with your ${s.channels.len()} channels."
+        .New => "You're up to date with your ${s.channels.len()} subscriptions."
         .Continue => "Videos you leave halfway wait here."
         .Later => "Videos you save to Watch Later on YouTube show up here."
         .Search => "Nothing found for ${s.shown_query.trim()}."
@@ -335,7 +335,7 @@ fn page(mut v: ui.View<Msg>, s: App) {
             v.button_styled("signin", "Sign in", button, .SignIn)
         }
     }
-    else if first_time { waiting(mut v, "Checking your channels") }
+    else if first_time { waiting(mut v, "Checking your subscriptions") }
     else {
         let width = s.size.w - side(s.size.w)
         let n = columns(width)

@@ -1,9 +1,9 @@
 # reel
 
-YouTube in a quiet window: your account, what's new from your channels, no ads, one player. Written in [Blood](https://github.com/anomalyco/blood) for macOS.
+YouTube in a quiet window: your account, what's new from your subscriptions, no ads, one player. Written in [Blood](https://github.com/anomalyco/blood) for macOS.
 
-- **New:** what each of your channels put up since the last video of theirs you watched. Your channels are your subscriptions and those you watched at least twice lately. When you haven't watched any of a subscription's latest videos, it shows the last two weeks. Mark a channel seen to clear it until its next video.
-- **Your library down the side:** what you left halfway, history, Watch Later, liked videos, playlists, and every channel with its count of new videos. For You has YouTube's recommendations.
+- **New:** what each channel you subscribe to put up since the last video of theirs you watched. When you haven't watched any of a subscription's latest videos, it shows the last two weeks. Mark a channel seen to clear it until its next video.
+- **Your library down the side:** what you left halfway, history, Watch Later, liked videos, playlists, and every subscription with its count of new videos. For You has YouTube's recommendations.
 - **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
 - **Account:** reel is for one signed in person. The lists come through a code sign in, the way a TV does it (`~/Library/Application Support/reel/account.json`, which only you can read). The video plays through YouTube's own page, which has a login of its own in reel's WebKit store. `reel signout` forgets both.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
@@ -29,7 +29,7 @@ The play, next and previous media keys work too, as do headphones and Control Ce
 
 ```sh
 reel show new; reel list    # what's new
-reel channel tango          # a channel of yours, by part of its name
+reel channel tango          # a subscription of yours, by part of its name
 reel search tiny desk
 reel open https://youtu.be/e4TFD2PfVPw
 reel pause; reel seek +30; reel full
@@ -61,7 +61,7 @@ reel --parse answer.json           # the videos in a saved answer
 |---|---|
 | `main.blood` | the state, the messages and the window loop |
 | `browse.blood`, `watch.blood` | the two screens |
-| `library.blood` | your channels, what is new from each, and how a page is laid out |
+| `library.blood` | your subscriptions, what is new from each, and how a page is laid out |
 | `beside.blood`, `details.blood` | the panel beside the video, and what YouTube knows of it |
 | `stage.blood` | full screen |
 | `youtube.blood`, `account.blood` | the lists: YouTube's TV API and its sign in |
