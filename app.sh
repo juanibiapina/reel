@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build Reel.app into build/. With --install, put it in ~/Applications and `reel` on the PATH,
 # and restart it if it was open. With --test, start a silent copy beside it, with data of its own in
-# build/test; HOME=build/test build/ReelTest.app/Contents/MacOS/reel COMMAND controls that one.
+# build/test. It never goes full screen, as that would cover the display.
+# HOME=build/test build/ReelTest.app/Contents/MacOS/reel COMMAND controls that one.
 set -euo pipefail
 cd "$(dirname "$0")"
 app=build/Reel.app
@@ -27,7 +28,7 @@ if [ "${1:-}" = --test ]; then
   data="$PWD/build/test"
   mkdir -p "$data/Library/Caches" "$data/Library/Application Support/reel"
   HOME="$data" "$app/Contents/MacOS/reel" quit 2>/dev/null || true
-  open -g -n --env HOME="$data" --env XDG_CONFIG_HOME="$data/.config" --env REEL_SILENT=1 "$app"
+  open -g -j -n --env HOME="$data" --env XDG_CONFIG_HOME="$data/.config" --env REEL_SILENT=1 "$app"
   echo "$app"
   exit
 fi

@@ -20,11 +20,24 @@ static void let_bare_window_have_keys(void) {
     }
 }
 
+// The copy that ./app.sh --test starts is launched hidden. It shows itself without focus, with one column of
+// its window on the display, as a window manager may take seconds to put it out of the way.
+static void stay_out_of_the_way(NSWindow *w) {
+    for (NSScreen *s in NSScreen.screens) {
+        NSRect there = NSMakeRect(NSMaxX(s.frame) - 1, NSMinY(s.frame), w.frame.size.width, w.frame.size.height);
+        bool clear = true;
+        for (NSScreen *other in NSScreen.screens) if (other != s && NSIntersectsRect(there, other.frame)) clear = false;
+        if (clear) { [w setFrameOrigin:there.origin]; break; }
+    }
+    [NSApp unhideWithoutActivation];
+}
+
 // Takes the title bar, its buttons and the round corners off the main window; 0 until there is one.
 uint64_t reel_undecorate(void) {
     @autoreleasepool {
+        bool silent = getenv("REEL_SILENT");
         for (NSWindow *w in NSApp.windows) {
-            if ([w isKindOfClass:NSPanel.class] || !w.visible) continue;
+            if ([w isKindOfClass:NSPanel.class] || (silent ? ![w.title isEqualToString:@"reel"] : !w.visible)) continue;
             bare = w;
             let_bare_window_have_keys();
             NSRect frame = w.frame;
@@ -33,6 +46,7 @@ uint64_t reel_undecorate(void) {
                           NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView;
             [w setFrame:frame display:YES];
             [w makeFirstResponder:focus];
+            if (silent) stay_out_of_the_way(w);
             return 1;
         }
         return 0;
