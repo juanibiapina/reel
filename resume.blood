@@ -66,8 +66,34 @@ struct Left {
 
 fn left_path(home: str) -> str { "${home}/Library/Application Support/reel/left.json" }
 
+/// Another version of reel may have written it. Read whole, a page that has since been removed would
+/// lose the video too.
+fn read_left(text: str) -> Left fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let trail: Vec<Step> = []
+    if c.get_field("trail")? is .Some(steps) {
+        while steps.next_elem()? is .Some(step) { if known<Step>(.Some(step)) is .Some(x) { trail.push(x.clone()) } }
+    }
+    Left {
+        page: known<Step>(c.get_field("page")?) ?? Step { feed: .New, place: Place {}, query: "" }
+        trail
+        video: known<Video>(c.get_field("video")?)
+        at: known<u64>(c.get_field("at")?) ?? 0
+        playing: known<bool>(c.get_field("playing")?) ?? false
+        aside: known<bool>(c.get_field("aside")?) ?? false
+        panel: known<bool>(c.get_field("panel")?) ?? false
+        tab: known<Tab>(c.get_field("tab")?) ?? .Comments
+    }
+}
+
+/// `None` for what isn't there or can't be read.
+fn known<T: std.Json>(c: Option<std.json.Cursor>) -> Option<T> {
+    let .Some(at) = c else { return .None }
+    try { Option<T>.Some(at.decode<T>()?) } catch { std.json.Bad { .. } => Option<T>.None }
+}
+
 fn load_left(home: str) -> Option<Left> needs { std.sys.Fs } {
-    try { Option<Left>.Some(std.json.decode<Left>(std.sys.Fs.read_text(left_path(home))?)?) } catch {
+    try { Option<Left>.Some(read_left(std.sys.Fs.read_text(left_path(home))?)?) } catch {
         std.sys.IoError { .. } => Option<Left>.None
         std.Malformed { .. } => Option<Left>.None
         std.json.Bad { .. } => Option<Left>.None
@@ -120,7 +146,7 @@ test "reel comes back the way it was left" {
         let _ = told(mut s, .Visit(.Channel, Place { id: "UCa", title: "Ann" }))
         let _ = told(mut s, .Panel)
         let _ = told(mut s, .TogglePlay)
-        let left = std.json.decode<Left>(std.json.encode(s.left()))?
+        let left = read_left(std.json.encode(s.left()))?
         let next = App { tick_fd: 0, signed_in: true }
         next.return_to(left)
         assert next.left() == s.left()
@@ -131,6 +157,26 @@ test "reel comes back the way it was left" {
         let _ = told(mut next, .Back)
         let _ = told(mut next, .Back)
         assert next.feed is .Search && next.shown_query == "hermits"
+    }
+}
+
+/// The page and the way back to it, and the tab, by names that may no longer exist.
+fn left_with(page: str, back: str, tab: str) -> str {
+    let place = "\"place\":{\"id\":\"\",\"title\":\"\"},\"query\":\"\""
+    """
+{"page":{"feed":${quoted(page)},${place}},"trail":[{"feed":"History",${place}},{"feed":${quoted(back)},${place}}],"video":{"id":"e4TFD2PfVPw","title":"Parcels"},"at":76,"playing":true,"aside":true,"panel":true,"tab":${quoted(tab)}}
+"""
+}
+
+test "a page or tab that was removed loses only itself, and the video still comes back" {
+    let history = Step { feed: .History, place: Place {}, query: "" }
+    let back = read_left(left_with("Playlists", "Liked", "About"))?
+    assert back.page.feed is .Playlists && back.trail == [history] && back.tab is .About
+    let page = read_left(left_with("Liked", "Home", "Gone"))?
+    assert page.page.feed is .New && page.trail.len() == 2 && page.tab is .Comments
+    for left in [back.clone(), page.clone()] {
+        assert left.video is .Some(v) && v.id == "e4TFD2PfVPw"
+        assert left.at == 76 && left.playing && left.aside && left.panel
     }
 }
 
