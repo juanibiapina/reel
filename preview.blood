@@ -67,7 +67,7 @@ fn shoot_page(dir: str, library: Library, name: str, feed: Feed, place: Place, q
 /// A video with everything around it: chapters, links, comments and answers.
 const SPECIMEN: str = "XqEgo0AYT_s"
 
-fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32, ended: bool = false) needs { ui.WindowHost, Av, Net, std.sys.Stdio } {
+fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32, ended: bool = false) needs { ui.WindowHost, Av, Net, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let window = Rect { w: width, h: 700.0 }
     let s = App { tick_fd: Av.tick_fd(), signed_in: true, opens_at: window, size: window, video: .Some(Video { id: SPECIMEN.clone() }), play: Playback { playing: true, time: 1352.0, duration: 2563.0 } }
     let details = fetch_details(SPECIMEN, Locale {}) catch { t => { std.sys.Stdio.eprintln("${name}: ${t.text()}"); return } }
@@ -84,6 +84,9 @@ fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32, ended: bool = 
         }
     }
     s.hear_details(move details)
+    // What was found for any video shows how it looks.
+    if tab is .Some(.Related) { for x in load_perspectives(std.sys.Env.var("HOME") ?? "") { s.found = [Found { video: SPECIMEN.clone(), title: x.title.clone(), found: x.found.clone() }] } }
+    s.want_pictures()
     if tab is .Some(.Transcript) { s.hear_transcript(SPECIMEN, .Some(fetch_transcript(SPECIMEN) catch { t => { std.sys.Stdio.eprintln("${name}: ${t.text()}"); return } })) }
     if ended {
         s.video = .Some(Video { id: SPECIMEN.clone(), title: if s.beside.details is .Some(d) { d.title.clone() } else { "" } })
@@ -125,6 +128,7 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.S
     shoot_watch(dir, "chapters", .Some(.Chapters), 1120.0)
     shoot_watch(dir, "about", .Some(.About), 1120.0)
     shoot_watch(dir, "related", .Some(.Related), 1120.0)
+    shoot_watch(dir, "related-narrow", .Some(.Related), 620.0)
     shoot_watch(dir, "comments-narrow", .Some(.Comments), 620.0)
     shoot_watch(dir, "ended", .None, 1120.0, true)
     shoot_watch(dir, "ended-narrow", .None, 620.0, true)

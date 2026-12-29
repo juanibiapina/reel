@@ -12,9 +12,10 @@ if [ "${1:-}" = --test ]; then
   id=com.juanibiapina.reeltest
 fi
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build reel.main -o "$app/Contents/MacOS/reel" >/dev/null
 cp mac/Info.plist "$app/Contents/Info.plist"
+cp perspectives.md perspectives.ts "$app/Contents/Resources/"
 plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
 
 # macOS ties permissions to a signature, so sign with the certificate Juan's other apps use

@@ -38,6 +38,8 @@ enum News {
     Comments { video: str, at: str, parent: str, more: str, found: Vec<Comment> }
     Transcript { video: str, lines: Option<Vec<Line>> }
     Following { video: str, videos: Option<Vec<Video>> }
+    /// `why` says what went wrong when nothing was found out.
+    Perspectives { ask: Ask, found: Option<Perspectives>, why: str }
     Shelves { video: str, shelves: Vec<Shelf> }
     /// Something about the open video didn't work. The panel had already shown it as done, so `then` finds
     /// out how it is, or `comment` is the one whose like is taken back.

@@ -19,6 +19,8 @@ enum Msg {
     // The panel beside the video
     Panel, Tab(Tab), Rate(Rating), CopyLink, Follow(str), Shelves, SaveTo(str)
     ScrollTranscript(f32), FollowTranscript
+    /// Finds other views on the open video.
+    Look, OpenAt(Video, f64)
     Newest(bool), MoreComments, LikeComment(str), Unfold(str), Draft(str), Post, LeaveField
     /// The comment to reply to, or `""` for none.
     Answer(str)
@@ -103,7 +105,14 @@ struct App {
     play: Playback = Playback {}
     /// The place last written down for the open video.
     marked_at: f64 = 0.0
+    /// The other views found so far, by the video they answer, and the videos they are being looked for.
+    found: Vec<Found> = []
+    looking: Set<str> = Set.new()
+    /// Why there are none for a video.
+    unfound: Map<str, str> = Map.new()
+    keep_found: bool = false
     // Sent to the workers after each turn
+    asks: Vec<Ask> = []
     jobs: Vec<Job> = []
     /// For workers of their own, so checking the channels never holds up a page.
     quiet: Vec<Job> = []
@@ -296,6 +305,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Tab(tab) => { s.aside = false; s.beside.tab = tab; if s.beside.open { s.need_tab() } else { s.show_panel(true) } }
         .ScrollTranscript(by) => s.scroll_transcript(by)
         .FollowTranscript => s.beside.said.following = true
+        .Look => s.look()
         .Rate(to) => s.rate(to)
         .CopyLink => if s.video is .Some(video) { Av.copy("https://youtu.be/${video.id}"); s.beside.note = "Link copied." }
         .Follow(url) => match video_id(url) { .Some(id) if url.contains("youtu") => cmds.send(.Open(Video { id })), _ => Av.browser(url) }
@@ -339,6 +349,11 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             }
             if s.video.is_some() { s.mark() }
             s.open_video(video, s.marks.start_of(video), true)
+        }
+        .OpenAt(video, at) => {
+            if s.on_screen(video.id) { s.aside = false; s.go_to(at); return }
+            if s.video.is_some() { s.mark() }
+            s.open_video(video, at, true)
         }
         .TogglePlay => {
             if s.play.playing && !s.play.over { s.play.ask(false) } else { s.play_on() }
@@ -446,6 +461,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         .Comments { video, at, parent, more, found } => s.hear_comments(video, at, parent, more, found)
         .Transcript { video, lines } => s.hear_transcript(video, lines)
         .Following { video, videos } => s.hear_following(video, videos)
+        .Perspectives { ask, found, why } => s.hear_perspectives(ask, found, why)
         .Shelves { video, shelves } => if s.on_screen(video) { s.beside.shelves = shelves }
         .NotDone { video, trouble, then, comment } => {
             if !s.on_screen(video) { return }
@@ -547,9 +563,10 @@ fn see_window(mut s: App, mut r: ui.app.Runner<Win, Msg>) {
     }
 }
 
-fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in, silent: std.sys.Env.var("REEL_SILENT").is_some() }
     s.marks = load_marks(s.home)
+    s.found = load_perspectives(s.home)
     s.apply(load_settings())
     if signed_in {
         let known = load_library(s.home)
@@ -566,6 +583,7 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std
         s.now = r.now_ns()
         if !bare { bare = Av.undecorate() == 1 }
         if s.marked { s.marked = false; let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks))) }
+        if s.keep_found { s.keep_found = false; let _ = Net.keep(perspectives_path(s.home), std.bytes.of_str(std.json.encode(s.found))) }
         if s.forget {
             s.forget = false
             s.keep_library = false
@@ -581,6 +599,7 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, thumbs: std
         if s.stage.covering(s.now) { r.invalidate_all() }
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
         for job in std.mem.take(mut s.quiet) { let _ = quiet.send(job.clone()) }
+        for ask in std.mem.take(mut s.asks) { let _ = asks.send(ask.clone()) }
         for id in std.mem.take(mut s.wanted) { let _ = thumbs.send(id.clone()) }
         // The page draws the video by itself. The display's clock is only for reel's own motion.
         Av.tick_run(if s.stage.grow.is_active(s.now) || s.beside.slide.is_active(s.now) || s.part.is_active(s.now) || (s.reading() && s.beside.said.glide.is_active(s.now)) { 1 } else { 0 })
@@ -602,9 +621,11 @@ pub fn main() -> u8 {
         let listener = std.sys.Unix.listen(socket_path(), 8) catch { std.sys.IoError { .. } => return 1 }
         let jobs = std.sync.Channel.new<Job>(0)
         let quiet = std.sync.Channel.new<Job>(0)
+        let asks = std.sync.Channel.new<Ask>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
         let signed_in = Av.login() == 1
+        let login_shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
         scope {
             let a = fork { work(jobs, news) }
             let b = fork { work(jobs, news) }
@@ -616,9 +637,11 @@ pub fn main() -> u8 {
             let h = fork { work(quiet, news) }
             let i = fork { work(quiet, news) }
             let j = fork { work(quiet, news) }
-            window(jobs, quiet, thumbs, news, signed_in, listener)
+            let k = fork { work_perspectives(asks, news, login_shell) }
+            window(jobs, quiet, asks, thumbs, news, signed_in, listener)
             jobs.close()
             quiet.close()
+            asks.close()
             thumbs.close()
             std.tasks.Task.cancel(move a)
             std.tasks.Task.cancel(move b)
@@ -630,11 +653,13 @@ pub fn main() -> u8 {
             std.tasks.Task.cancel(move h)
             std.tasks.Task.cancel(move i)
             std.tasks.Task.cancel(move j)
+            std.tasks.Task.cancel(move k)
         }
         std.sys.Net.close_quiet(move listener)
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move quiet)
+        std.sync.Channel.release(move asks)
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)
         0

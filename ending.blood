@@ -98,7 +98,7 @@ fn next_videos(mut v: ui.View<Msg>, s: App) {
             v.col("rows", ui.Box { pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
                 v.row("head", ui.Box { h: .Fixed(NEXT_HEAD), align: .Center, gap: 10.0 }) { mut v =>
                     if s.beside.uploads.is_some() {
-                        let says = fitted(mut v, if own { "More from ${d.channel.name}" } else { "Related" }, 15.0, ui.FACE_SEMIBOLD, across - 2.0 * EDGE - 110.0)
+                        let says = fitted(mut v, if own { "More from ${d.channel.name}" } else { "More from YouTube" }, 15.0, ui.FACE_SEMIBOLD, across - 2.0 * EDGE - 110.0)
                         v.text_box("title", says, .Fill, .Hug, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, 0.95))
                         if own { word_button(mut v, "all", "All videos", .Visit(.Channel, Place { id: d.channel.id.clone(), title: d.channel.name.clone() })) }
                     }

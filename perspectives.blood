@@ -1,0 +1,207 @@
+/// Other views on a video: who disputes what it says, tested it, or sees it from another field. pi finds them,
+/// as `perspectives.md` asks it to, with only the tools in `perspectives.ts`. It takes minutes, so it goes on
+/// while you watch, and what it found is kept.
+namespace reel
+
+/// One video that answers another. `at` is where in it the part that matters starts.
+@derive(Eq, Show, std.Json)
+struct Perspective { id: str, title: str = "", channel: str = "", at: u64 = 0, relation: str = "", claim: str = "", why: str = "" }
+
+@derive(Eq, Show, std.Json)
+struct Perspectives { videos: Vec<Perspective> = [], weight: str = "", missing: str = "" }
+
+/// What was found for a video.
+@derive(Eq, Show, std.Json)
+struct Found { video: str, title: str = "", found: Perspectives }
+
+@derive(Eq, Show)
+struct Ask { video: str, title: str }
+
+const LONGEST_LOOK_NS: u64 = 1_800_000_000_000
+
+fn perspectives_path(home: str) -> str { "${home}/Library/Application Support/reel/perspectives.json" }
+
+fn load_perspectives(home: str) -> Vec<Found> needs { std.sys.Fs } {
+    try { std.json.decode<Vec<Found>>(std.sys.Fs.read_text(perspectives_path(home))?)? } catch {
+        std.sys.IoError { .. } => []
+        std.Malformed { .. } => []
+        std.json.Bad { .. } => []
+    }
+}
+
+/// A model may put words or a fence around the JSON it was asked for.
+fn read_perspectives(answer: str) -> Perspectives fails { std.json.Bad } {
+    let start = answer.find("{") ?? 0
+    let end = answer.len()
+    while end > start && answer.byte(end - 1) != '}' { end -= 1 }
+    let all = std.json.decode<Perspectives>(answer[start..end].clone())?
+    let videos: Vec<Perspective> = []
+    for x in all.videos { if video_id(x.id) == .Some(x.id.clone()) { videos.push(x.clone()) } }
+    Perspectives { videos, ..all }
+}
+
+/// Runs pi and gives what it wrote, or why there is nothing. An app isn't given the PATH of a terminal, so the
+/// login shell starts pi.
+fn ask_pi(video: str, login_shell: str) -> Result<str, str> needs { std.sys.Process } {
+    let failed = Result<str, str>.Err("pi couldn't be started.")
+    let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return failed }
+    let cmd = std.sys.command(login_shell)
+    for a in ["-lc", "exec pi \"$@\"", "reel", "-p", "--no-session", "--no-skills", "--no-context-files", "--no-extensions", "--no-builtin-tools", "--no-mcp",
+              "-e", "${app}/Resources/perspectives.ts", "@${app}/Resources/perspectives.md", "https://www.youtube.com/watch?v=${video}"] { cmd.args.push(a.clone()) }
+    cmd.cwd = "${app}/Resources"
+    let pi = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { _ => return failed }
+    let began = std.perf.now_ns()
+    let out = std.bytes.Bytes.new()
+    loop {
+        let read = try { pi.read_stdout_within(mut out, 500_000_000)? }
+        // Reel is quitting, or pi is stuck.
+        if std.tasks.scope_cancelled() || std.perf.now_ns() - began > LONGEST_LOOK_NS { std.sys.IoChild.abort(move pi); return .Err("pi took too long.") }
+        match move read {
+            .Ok(n) => if n == 0 { break }
+            .Err(e) => if !(e.kind is .TimedOut) { std.sys.IoChild.abort(move pi); return .Err("pi stopped before it had an answer.") }
+        }
+    }
+    let end = std.sys.IoChild.close(move pi) catch { _ => return failed }
+    if end.status is .Code { code } && code == 0 { return .Ok(out.to_str() ?? "") }
+    let lines = end.stderr.trim().lines()
+    .Err(if lines.is_empty() { "pi stopped before it had an answer." } else { "pi: ${lines[lines.len() - 1]}" })
+}
+
+fn work_perspectives(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, login_shell: str) needs { Net, std.sys.Process } {
+    loop {
+        let ask = asks.recv() catch { _ => break }
+        match move ask_pi(ask.video, login_shell) {
+            .Err(why) => tell(news, .Perspectives { ask, found: .None, why })
+            .Ok(answer) => {
+                let found = try { read_perspectives(answer)? }.ok()
+                tell(news, .Perspectives { ask, found, why: "pi's answer couldn't be read." })
+            }
+        }
+    }
+}
+
+fn App.found_for(s: App, video: str) -> Option<Perspectives> {
+    for x in s.found { if x.video == video { return .Some(x.found.clone()) } }
+    .None
+}
+
+fn App.look(mut s: App) {
+    let .Some(d) = s.beside.details else { return }
+    if s.looking.contains(d.id) { return }
+    s.unfound.remove(d.id)
+    s.looking.insert(d.id.clone())
+    s.asks.push(Ask { video: d.id.clone(), title: d.title.clone() })
+}
+
+fn App.hear_perspectives(mut s: App, ask: Ask, found: Option<Perspectives>, why: str) {
+    s.looking.remove(ask.video)
+    let .Some(new) = found else { s.unfound.insert(ask.video.clone(), why.clone()); return }
+    let kept: Vec<Found> = []
+    for x in s.found { if x.video != ask.video { kept.push(x.clone()) } }
+    kept.push(Found { video: ask.video.clone(), title: ask.title.clone(), found: new.clone() })
+    s.found = kept
+    s.keep_found = true
+    s.want_pictures()
+}
+
+fn perspectives(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
+    let body = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.85)
+    let quiet = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
+    // The way back to a video this one was found for.
+    for i in 0..s.found.len() {
+        let from = s.found[i]
+        for x in from.found.videos { if x.id == d.id {
+            let says = fitted(mut v, "Answers “${from.title}”", 13.0, ui.FACE_MEDIUM, w - 16.0)
+            v.row_ix(i, ui.Box {}) { mut v => word_button(mut v, "from", says, .Open(Video { id: from.video.clone(), title: from.title.clone() })) }
+        } }
+    }
+    if s.looking.contains(d.id) {
+        v.row("looking", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            ui.kit.spinner(mut v, "spin", 18.0, ink(0.6))
+            v.text_box("says", "Looking for who disputes, tested or limits what this says. It takes a few minutes, and goes on while you watch something else.", .Fill, .Hug, quiet)
+        }
+        return
+    }
+    if s.unfound.get_view(d.id) is .Some(why) { v.text_box("why", why, .Fill, .Hug, quiet) }
+    let .Some(all) = s.found_for(d.id) else {
+        v.text_box("what", "Videos that dispute this one, tested what it says, or see it from another field.", .Fill, .Hug, quiet)
+        word_button(mut v, "look", if s.unfound.contains(d.id) { "Try again" } else { "Find them" }, .Look)
+        return
+    }
+    if all.videos.is_empty() { v.text_box("none", "Nothing worth the time was found.", .Fill, .Hug, body) }
+    for x in all.videos { perspective(mut v, s, x, w) }
+    if !all.weight.is_empty() { remark(mut v, "weight", "Where the evidence lies", all.weight) }
+    if !all.missing.is_empty() { remark(mut v, "missing", "Not found", all.missing) }
+    word_button(mut v, "look", "Look again", .Look)
+}
+
+fn remark(mut v: ui.View<Msg>, key: str, title: str, text: str) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        v.text_box("title", title, .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, 0.92))
+        v.text_box("text", text, .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.75))
+    }
+}
+
+fn perspective(mut v: ui.View<Msg>, s: App, x: Perspective, w: f32) {
+    let hit = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.03)), pressed_bg: .Some(ink(0.05)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    let frame = v.style(ui.Style { radius: 7.0, bg: .Some(ink(0.025)), clip_children: true })
+    let round = v.style(ui.Style { radius: 7.0 })
+    let video = Video { id: x.id.clone(), title: x.title.clone(), channel: x.channel.clone() }
+    v.stack(x.id, ui.Box {}) { mut v =>
+        v.button_box("action", x.title, .Fill, .Fill, hit, .OpenAt(video.clone(), x.at.to_f64()))
+        v.col("face", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("video", ui.Box { gap: 12.0 }) { mut v =>
+                v.stack("thumb", ui.Box { w: .Fixed(135.0), h: .Fixed(76.0), style: frame }) { mut v =>
+                    v.decorative()
+                    if s.thumbs.get_cloned(x.id) is .Some(image) { v.image_styled("image", ui.Size { w: 135.0, h: 76.0 }, image, round) }
+                }
+                v.col("words", ui.Box { gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
+                    let room = w - 155.0
+                    // Two lines of it. Words wrap before the edge, so a little less than twice the room.
+                    v.text_box("title", fitted(mut v, x.title, 13.0, ui.FACE_MEDIUM, room * 1.8), .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
+                    v.decorative()
+                    let who = fitted(mut v, x.channel, 12.0, ui.FACE_REGULAR, room)
+                    if !who.is_empty() { channel_name(mut v, s, "who", video, who) }
+                    v.text_box("at", "From ${clock(x.at.to_f64())}", .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6))
+                    v.decorative()
+                }
+            }
+            v.text_box("claim", "${x.relation}: ${x.claim}", .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.92))
+            v.decorative()
+            v.text_box("why", x.why, .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.75))
+            v.decorative()
+        }
+    }
+}
+
+test "pi's answer is read with words around it, and without videos that can't be" {
+    let said = """
+Here it is:
+```json
+{"videos":[{"id":"d2tFWZimpcw","title":"A","at":1208,"relation":"Disputes","extra":1},{"id":"made up"}],"weight":"small"}
+```
+"""
+    let found = read_perspectives(said)?
+    assert found.videos == [Perspective { id: "d2tFWZimpcw", title: "A", at: 1208, relation: "Disputes" }] && found.weight == "small"
+    assert (try { read_perspectives("I couldn't.")? }).is_err()
+}
+
+test "other views are looked for once, kept, and opened where they matter, with a way back" {
+    provide { Av } {
+        let s = open_app()
+        s.beside.details = .Some(Details { id: "dQw4w9WgXcQ", title: "Song" })
+        let _ = told(mut s, .Look)
+        let _ = told(mut s, .Look)
+        assert s.asks == [Ask { video: "dQw4w9WgXcQ", title: "Song" }]
+        // The answer comes while something else is on.
+        let _ = told(mut s, .Open(Video { id: "e4TFD2PfVPw" }))
+        let x = Perspective { id: "d2tFWZimpcw", title: "No", at: 1208 }
+        s.hear_perspectives(s.asks[0].clone(), .Some(Perspectives { videos: [x.clone()] }), "")
+        assert s.looking.is_empty() && s.keep_found && s.found_for("dQw4w9WgXcQ") == .Some(Perspectives { videos: [x.clone()] })
+        let _ = told(mut s, .OpenAt(Video { id: x.id.clone() }, 1208.0))
+        assert s.on_screen("d2tFWZimpcw") && s.marked_at == 1208.0
+        // Looking again and failing keeps what there was.
+        s.hear_perspectives(s.asks[0].clone(), .None, "pi: no")
+        assert s.found_for("dQw4w9WgXcQ").is_some() && s.unfound.contains("dQw4w9WgXcQ")
+    }
+}

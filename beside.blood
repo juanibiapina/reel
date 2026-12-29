@@ -439,36 +439,6 @@ fn description(mut v: ui.View<Msg>, d: Details, w: f32) {
     }
 }
 
-fn related(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
-    let title = text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.92)
-    let quiet = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)
-    let hit = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.03)), pressed_bg: .Some(ink(0.05)), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
-    let frame = v.style(ui.Style { radius: 7.0, bg: .Some(ink(0.025)), clip_children: true })
-    let round = v.style(ui.Style { radius: 7.0 })
-    for x in d.related {
-        v.stack(x.id, ui.Box { h: .Fixed(76.0) }) { mut v =>
-            v.button_box("action", x.title, .Fill, .Fill, hit, .Open(x.clone()))
-            v.row("face", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                v.stack("thumb", ui.Box { w: .Fixed(135.0), h: .Fixed(76.0), style: frame }) { mut v =>
-                    v.decorative()
-                    if s.thumbs.get_cloned(x.picture_id()) is .Some(image) { v.image_styled("image", ui.Size { w: 135.0, h: 76.0 }, image, round) }
-                }
-                v.col("words", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
-                    let room = w - 155.0
-                    let name = fitted(mut v, x.title, 13.0, ui.FACE_MEDIUM, room)
-                    let who = fitted(mut v, x.channel, 12.0, ui.FACE_REGULAR, room)
-                    let what = fitted(mut v, joined(x.length, x.detail), 12.0, ui.FACE_REGULAR, room)
-                    v.text_box("title", name, .Fill, .Hug, title)
-                    v.decorative()
-                    if !who.is_empty() { channel_name(mut v, s, "who", x, who) }
-                    v.text_box("what", what, .Fill, .Hug, quiet)
-                    v.decorative()
-                }
-            }
-        }
-    }
-}
-
 /// Another video starts at the top again.
 fn panel_key(id: str) -> str { "inside ${id}" }
 
@@ -514,7 +484,7 @@ fn panel(mut v: ui.View<Msg>, s: App) {
                         .Comments => comments(mut v, s, d, w)
                         .Chapters => chapter_list(mut v, s, d, w)
                         .About => description(mut v, d, w)
-                        .Related => related(mut v, s, d, w)
+                        .Related => perspectives(mut v, s, d, w)
                     }
                 } else if !s.beside.note.is_empty() { v.text_box("note", s.beside.note, .Fill, .Hug, text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)) }
                 else { v.row("wait", ui.Box { justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 20.0, ink(0.6)) } }
@@ -563,7 +533,8 @@ test "writing a comment is only writing, and nothing is posted by Return" {
 test "the names in the panel and in the bar under the pages lead to their channels" {
     provide { Av } {
         let s = open_app()
-        s.beside = Beside { open: true, slide: ui.motion.Track.rest(1.0), tab: .Related, details: .Some(Details { id: "dQw4w9WgXcQ", title: "Song", channel: Channel { id: "UCr", name: "Rick" }, related: [Video { id: "h_D3VFfhvs4", title: "Smooth", channel: "Michael" }] }) }
+        s.beside = Beside { open: true, slide: ui.motion.Track.rest(1.0), tab: .Related, details: .Some(Details { id: "dQw4w9WgXcQ", title: "Song", channel: Channel { id: "UCr", name: "Rick" } }) }
+        s.found = [Found { video: "dQw4w9WgXcQ", found: Perspectives { videos: [Perspective { id: "h_D3VFfhvs4", title: "Smooth", channel: "Michael" }] } }]
         after(mut s, panel_rect(s).x + PANEL_PAD + 159.0, 254.0, .Char { ch: 'x' })
         assert s.seeking == "h_D3VFfhvs4" && s.watching()
         s.hear_owner("h_D3VFfhvs4", .Some(Place { id: "UCm", title: "Michael" }))

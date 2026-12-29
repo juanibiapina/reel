@@ -20,6 +20,7 @@ reel controls the reel app, and opens it when it isn't running.
   reel like [on|off]        the video
   reel chapters             of the video, one a line: time, title
   reel transcript           what is said in the video, one a line: time, text
+  reel related [find]       other views on the video, one a line: id, time, relation, channel, title; find looks for them
   reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
   reel seen NAME|all        take a channel, or all of them, off New until its next video
@@ -191,6 +192,15 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             }
             .Missing => .No("YouTube has no transcript of this video.")
             _ => if watching { .No("It isn't here yet. Show it first, with reel panel transcript.") } else { idle }
+        }
+        "related" => {
+            let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
+            if s.looking.contains(d.id) { return .No("Still looking.") }
+            if rest == "find" { return .Do(.Look) }
+            let .Some(all) = s.found_for(d.id) else { return .No(s.unfound.lookup(d.id) ?? "Not looked for yet. reel related find does.") }
+            let out = ""
+            for x in all.videos { out.push("${x.id}\t${clock(x.at.to_f64())}\t${x.relation}\t${x.channel}\t${x.title}\n") }
+            .Say(out)
         }
         "comments" => {
             let out = ""
