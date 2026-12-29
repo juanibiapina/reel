@@ -45,6 +45,14 @@ reel status --json
 
 A command that can't be done says why on stderr and exits with 1.
 
+## Other views on a video
+
+`perspectives.md` asks an agent for videos that dispute, test or limit what the open one claims. It needs [pi](https://pi.dev), `websearch` and `yt-dlp`, and takes a few minutes.
+
+```sh
+pi "$(cat perspectives.md) https://youtu.be/$(reel status --json | jq -r .id)"
+```
+
 ## Settings
 
 `~/.config/reel/settings.toml`, or under `$XDG_CONFIG_HOME`. The app only reads it, so it can live in version control; Juan's is in his dotfiles. Every key is optional. `reel settings` prints the ones in effect and names anything wrong with the file, and `reel reload` applies a change. `settings.blood` says what each key means.
