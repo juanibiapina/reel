@@ -167,17 +167,31 @@ fn words(c: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
     out
 }
 
+/// The number beside the icon for views, which is bare but for a live video: "7.6K watching".
+fn viewed(count: str) -> str { if count.ends_with(" watching") { count.clone() } else { "${count} views" } }
+
 fn lockup(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     let id = text_at(c, "contentId")?
     if id.len() != 11 { return .None }
-    let rows = "metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows"
-    let views = text_at(c, "${rows}.1.metadataParts.0.text.content")?
-    let age = text_at(c, "${rows}.1.metadataParts.1.text.content")?
+    let channel = ""
+    let detail = ""
+    let first = true
+    if dig(c, "metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows")? is .Some(rows) {
+        while rows.next_elem()? is .Some(row) {
+            let .Some(parts) = dig(row, "metadataParts")? else { continue }
+            while parts.next_elem()? is .Some(p) {
+                let says = text_at(p, "text.content")?.trim().clone()
+                let views = text_at(p, "leadingIcon.name")?.starts_with("PLAY_ARROW")
+                if first && !views { channel = says } else if says_something(says) { detail = joined(detail, if views { viewed(says) } else { says }) }
+                first = false
+            }
+        }
+    }
     .Some(Video {
         channel_id: channel_in_menu(c, "rendererContext.commandContext.onLongPress.innertubeCommand")?
         title: text_at(c, "metadata.lockupMetadataViewModel.title.content")?
-        channel: text_at(c, "${rows}.0.metadataParts.0.text.content")?
-        detail: joined(views, age)
+        channel
+        detail
         length: text_at(c, "contentImage.thumbnailViewModel.overlays.0.thumbnailBottomOverlayViewModel.badges.0.thumbnailBadgeViewModel.text")?
         id
     })
@@ -231,7 +245,7 @@ fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
                     let part = words(item, "lineItemRenderer.text")?.trim()
                     if says_something(part) {
                         if line_no == 0 && item_no == 0 { channel = part.clone() }
-                        else { detail = joined(detail, if views { "${part} views" } else { part }) }
+                        else { detail = joined(detail, if views { viewed(part) } else { part }) }
                         views = false
                     }
                     item_no += 1
@@ -281,6 +295,14 @@ test "videos are found wherever they sit, once each" {
 {"a":[{"b":${one}},${list},${one}]}
 """)
     assert found == [Video { id: "e4TFD2PfVPw", title: "Live", channel: "Parcels", detail: "13M views · 6 years ago" }]
+}
+
+test "a search result has its channel, views and age on one line" {
+    let found = all_videos("""
+{"lockupViewModel":{"contentId":"e4TFD2PfVPw","metadata":{"lockupMetadataViewModel":{"title":{"content":"Live"},"metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"Parcels"}},{"text":{"content":"22M"},"leadingIcon":{"name":"PLAY_ARROW_OUTLINED"}},{"text":{"content":"2w ago"}}]},{"badges":[]}]}}}}}}
+""")
+    assert found == [Video { id: "e4TFD2PfVPw", title: "Live", channel: "Parcels", detail: "22M views · 2w ago" }]
+    assert viewed("7.6K watching") == "7.6K watching"
 }
 
 test "a search result's channel is in its menu" {
