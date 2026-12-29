@@ -23,7 +23,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 | F, or a double click | full screen, and back |
 | I | the panel beside the video, and away again |
 | ← → | back or on by `skip` seconds |
-| Esc | leave full screen, then the panel, then the video, which plays on, then the page |
+| Esc | leave full screen, then the video, which plays on, then the page |
 | ⌘1 to ⌘5 | New, For You and the library, in the order of the side |
 | ⌘6 to ⌘9 | the first four pinned playlists |
 | ⌘F, ⌘R | search, and ask YouTube again |

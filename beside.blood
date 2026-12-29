@@ -563,11 +563,12 @@ test "comments of an order no longer shown are left out" {
     assert s.beside.comments.len() == 1
 }
 
-test "escape closes the panel before the video" {
+test "escape leaves the video with the panel open, which is there again on the way back" {
     provide { Av } {
-        let once = beside_after([.Key { key: .Escape }])
-        assert !once.beside.open && once.video.is_some()
-        assert beside_after([.Key { key: .Escape }, .Key { key: .Escape }]).aside
+        let s = beside_after([.Key { key: .Escape }])
+        assert s.aside && s.play.playing
+        let _ = told(mut s, .Watch)
+        assert s.watching() && s.beside.open
     }
 }
 

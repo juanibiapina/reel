@@ -25,7 +25,7 @@ reel controls the reel app, and opens it when it isn't running.
   reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
   reel seen NAME|all        take a channel, or all of them, off New until its next video
-  reel back                 leave full screen, then the panel, then the video, which plays on, then the page
+  reel back                 leave full screen, then the video, which plays on, then the page
   reel stop                 the video
   reel status [--json]
   reel signin | signout

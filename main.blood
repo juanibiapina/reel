@@ -26,7 +26,7 @@ enum Msg {
     Answer(str)
     /// The open video back in the whole window, and the end of it.
     Watch, Stop
-    /// Escape: out of full screen first, then the panel, then from the video to the page it plays under,
+    /// Escape: out of full screen first, then from the video to the page it plays under,
     /// then to the page before.
     Back
 }
@@ -385,7 +385,6 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .Stop => { if s.stage.full { s.flip() }; s.close_video() }
         .Back => {
             if s.stage.full { s.flip() }
-            else if s.watching() && s.beside.open && !s.beside.lent { s.show_panel(false) }
             else if s.watching() { s.step_aside() }
             else {
                 let step = s.trail.pop() catch { _ => return }
