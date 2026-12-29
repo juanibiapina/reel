@@ -174,6 +174,7 @@ fn lockup(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     let views = text_at(c, "${rows}.1.metadataParts.0.text.content")?
     let age = text_at(c, "${rows}.1.metadataParts.1.text.content")?
     .Some(Video {
+        channel_id: channel_in_menu(c, "rendererContext.commandContext.onLongPress.innertubeCommand")?
         title: text_at(c, "metadata.lockupMetadataViewModel.title.content")?
         channel: text_at(c, "${rows}.0.metadataParts.0.text.content")?
         detail: joined(views, age)
@@ -190,12 +191,16 @@ fn says_something(s: str) -> bool {
 
 /// The channel a tile leads to: its name is a link, or its menu has one.
 fn channel_of(c: std.json.Cursor) -> str fails { std.json.Bad } {
-    let link = "navigationEndpoint.browseEndpoint.browseId"
-    let named = text_at(c, "metadata.tileMetadataRenderer.lines.0.lineRenderer.items.0.lineItemRenderer.text.runs.0.${link}")?
+    let named = text_at(c, "metadata.tileMetadataRenderer.lines.0.lineRenderer.items.0.lineItemRenderer.text.runs.0.navigationEndpoint.browseEndpoint.browseId")?
     if named.starts_with("UC") { return named }
-    if dig(c, "onLongPressCommand.showMenuCommand.menu.menuRenderer.items")? is .Some(items) {
+    channel_in_menu(c, "onLongPressCommand")?
+}
+
+/// Where the menu's "Go to channel" goes. `press` is the way to the command that opens the menu.
+fn channel_in_menu(c: std.json.Cursor, press: str) -> str fails { std.json.Bad } {
+    if dig(c, "${press}.showMenuCommand.menu.menuRenderer.items")? is .Some(items) {
         while items.next_elem()? is .Some(item) {
-            let id = text_at(item, "menuNavigationItemRenderer.${link}")?
+            let id = text_at(item, "menuNavigationItemRenderer.navigationEndpoint.browseEndpoint.browseId")?
             if id.starts_with("UC") { return id }
         }
     }
@@ -276,6 +281,13 @@ test "videos are found wherever they sit, once each" {
 {"a":[{"b":${one}},${list},${one}]}
 """)
     assert found == [Video { id: "e4TFD2PfVPw", title: "Live", channel: "Parcels", detail: "13M views · 6 years ago" }]
+}
+
+test "a search result's channel is in its menu" {
+    let found = all_videos("""
+{"lockupViewModel":{"contentId":"e4TFD2PfVPw","rendererContext":{"commandContext":{"onLongPress":{"innertubeCommand":{"showMenuCommand":{"menu":{"menuRenderer":{"items":[{"menuNavigationItemRenderer":{"navigationEndpoint":{"watchEndpoint":{"videoId":"e4TFD2PfVPw"}}}},{"menuNavigationItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"UCp"}}}}]}}}}}}}}}
+""")
+    assert found == [Video { id: "e4TFD2PfVPw", channel_id: "UCp" }]
 }
 
 test "a TV tile reads the same way" {
