@@ -34,11 +34,12 @@ fn player(mut v: ui.View<Msg>, s: App) {
             v.button_box("watch", "Back to ${video.title}", .Fill, .Fill, hit, .Watch)
             v.row("row", ui.Box { h: .Fill, align: .Center, gap: 14.0, pad: ui.Insets { left: PLAYER_PAD * 2.0 + PLAYER_PICTURE + 4.0, top: PLAYER_LINE, right: PLAYER_PAD, bottom: 0.0, specified: true } }) { mut v =>
                 v.col("words", ui.Box { gap: 3.0 }) { mut v =>
-                    v.decorative()
                     let title = fitted(mut v, video.title, 13.0, ui.FACE_MEDIUM, room)
                     let about = fitted(mut v, if s.refusal.is_empty() { video.channel } else { s.refusal }, 12.0, ui.FACE_REGULAR, room)
                     v.text_box("title", title, .Fill, .Hug, name)
-                    v.text_box("about", about, .Fill, .Hug, quiet)
+                    v.decorative()
+                    if s.refusal.is_empty() && !about.is_empty() { channel_name(mut v, s, "about", video, about) }
+                    else { v.text_box("about", about, .Fill, .Hug, quiet); v.decorative() }
                 }
                 v.text_box("time", time, .Fixed(timed), .Hug, digits)
                 let on = s.play.playing

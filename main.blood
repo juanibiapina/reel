@@ -7,6 +7,8 @@ enum Win { Main, Cover }
 enum Msg {
     Tick, Called, Resized { w: f32, h: f32 }, Quit
     Show(Feed), Visit(Feed, Place), Query(str), Search(str), Open(Video), Subscribe(bool), SignIn, SignOut
+    /// To the channel of a video, by the video's id.
+    FindChannel(str)
     /// A channel's id, or `""` for every channel.
     Dismiss(str), UndoDismiss, Find, Refresh, Unattended
     /// A playlist into the side, or out of it.
@@ -50,6 +52,8 @@ struct App {
     /// What the page of results in view was asked for, while `query` is being typed.
     shown_query: str = ""
     turn: u64 = 0
+    /// The video whose channel was asked for, to go there.
+    seeking: str = ""
     loading: bool = false
     /// The page's videos as they came, and as they are laid out.
     videos: Vec<Video> = []
@@ -155,6 +159,7 @@ fn App.load(mut s: App, feed: Feed, place: Place = Place {}) {
     s.feed = feed
     s.place = place.clone()
     s.turn += 1
+    s.seeking = ""
     s.trouble = ""
     s.asking = false
     s.videos.clear()
@@ -215,6 +220,7 @@ fn App.open_video(mut s: App, video: Video, at: f64, playing: bool) needs { Av }
     let tab = s.beside.tab
     let slide = if s.video.is_some() { s.beside.slide } else { ui.motion.Track.rest(if open { 1.0 } else { 0.0 }) }
     if s.video.is_some() { s.close_video() }
+    s.seeking = ""
     s.beside = Beside { open, tab, slide }
     s.jobs.push(.Details { video: video.id.clone(), locale: s.locale() })
     s.marked_at = at
@@ -275,6 +281,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.step_aside()
             s.visit(feed, place)
         }
+        .FindChannel(video) => { s.seeking = video.clone(); s.jobs.push(.Owner { video, locale: s.locale() }) }
         .Dismiss(id) => s.dismiss(id)
         .UndoDismiss => s.undo_dismiss()
         .Pin(playlist, on) => { s.marks.pin(playlist, on); s.marked = true }
@@ -435,6 +442,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
         .Row { id, videos } => if s.signed_in { s.hear_row(id, videos) }
         .Subscribed { place, on } => s.hear_subscribed(place, on)
         .Details { details } => s.hear_details(move details)
+        .Owner { video, place } => s.hear_owner(video, place)
         .Comments { video, at, parent, more, found } => s.hear_comments(video, at, parent, more, found)
         .Transcript { video, lines } => s.hear_transcript(video, lines)
         .Following { video, videos } => s.hear_following(video, videos)

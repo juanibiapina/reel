@@ -126,6 +126,24 @@ fn App.hear_comments(mut s: App, video: str, at: str, parent: str, more: str, fo
     s.want_pictures()
 }
 
+/// Where a click on the name of a video's channel goes. Some of YouTube's cards name a channel without
+/// saying which it is, so there the click asks.
+fn App.way_to_channel(s: App, video: Video) -> Msg {
+    if !video.channel_id.is_empty() { return .Visit(.Channel, Place { id: video.channel_id.clone(), title: video.channel.clone() }) }
+    if s.beside.details is .Some(d) && d.id == video.id && !d.channel.id.is_empty() { return .Visit(.Channel, Place { id: d.channel.id.clone(), title: d.channel.name.clone() }) }
+    .FindChannel(video.id.clone())
+}
+
+/// `None` when YouTube didn't answer.
+fn App.hear_owner(mut s: App, video: str, place: Option<Place>) needs { Av } {
+    // Somebody who went elsewhere in the meantime stays there.
+    if s.seeking != video { return }
+    s.seeking = ""
+    if place is .Some(p) { s.step_aside(); s.visit(.Channel, p); return }
+    let says = "YouTube didn't say which channel this is."
+    if s.watching() { s.beside.note = says } else { s.trouble = says }
+}
+
 fn App.rate(mut s: App, to: Rating) {
     if s.beside.details is .Some(d) {
         let next: Rating = if d.rating == to { .None } else { to }
@@ -431,8 +449,8 @@ fn related(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
         v.stack(x.id, ui.Box { h: .Fixed(76.0) }) { mut v =>
             v.button_box("action", x.title, .Fill, .Fill, hit, .Open(x.clone()))
             v.row("face", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-                v.decorative()
                 v.stack("thumb", ui.Box { w: .Fixed(135.0), h: .Fixed(76.0), style: frame }) { mut v =>
+                    v.decorative()
                     if s.thumbs.get_cloned(x.picture_id()) is .Some(image) { v.image_styled("image", ui.Size { w: 135.0, h: 76.0 }, image, round) }
                 }
                 v.col("words", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0, specified: true } }) { mut v =>
@@ -441,8 +459,10 @@ fn related(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
                     let who = fitted(mut v, x.channel, 12.0, ui.FACE_REGULAR, room)
                     let what = fitted(mut v, joined(x.length, x.detail), 12.0, ui.FACE_REGULAR, room)
                     v.text_box("title", name, .Fill, .Hug, title)
-                    v.text_box("who", who, .Fill, .Hug, quiet)
+                    v.decorative()
+                    if !who.is_empty() { channel_name(mut v, s, "who", x, who) }
                     v.text_box("what", what, .Fill, .Hug, quiet)
+                    v.decorative()
                 }
             }
         }
@@ -537,6 +557,28 @@ test "writing a comment is only writing, and nothing is posted by Return" {
         assert s.beside.draft.starts_with("if") && s.beside.open && !s.stage.full && s.play.playing && s.play.time == 50.0 && !s.beside.posting
         let sent = beside_after([.Down { x: 850.0, y: 240.0 }, .Up { x: 850.0, y: 240.0 }, .Commit { text: "nice" }, .Key { key: .Enter, mods: ui.Mods { cmd: true } }])
         assert sent.beside.posting && sent.beside.draft == "nice"
+    }
+}
+
+test "the names in the panel and in the bar under the pages lead to their channels" {
+    provide { Av } {
+        let s = open_app()
+        s.beside = Beside { open: true, slide: ui.motion.Track.rest(1.0), tab: .Related, details: .Some(Details { id: "dQw4w9WgXcQ", title: "Song", channel: Channel { id: "UCr", name: "Rick" }, related: [Video { id: "h_D3VFfhvs4", title: "Smooth", channel: "Michael" }] }) }
+        after(mut s, panel_rect(s).x + PANEL_PAD + 159.0, 254.0, .Char { ch: 'x' })
+        assert s.seeking == "h_D3VFfhvs4" && s.watching()
+        s.hear_owner("h_D3VFfhvs4", .Some(Place { id: "UCm", title: "Michael" }))
+        assert s.aside && s.feed is .Channel && s.place.id == "UCm"
+        // The answer to a click made before going elsewhere.
+        let _ = told(mut s, .FindChannel("h_D3VFfhvs4"))
+        let _ = told(mut s, .Show(.History))
+        s.hear_owner("h_D3VFfhvs4", .Some(Place { id: "UCm", title: "Michael" }))
+        assert s.feed is .History
+        s.video = .Some(Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick" })
+        let x = PLAYER_PAD * 2.0 + PLAYER_PICTURE + 16.0
+        after(mut s, x, s.size.h - PLAYER * 0.5 + 12.0, .Char { ch: 'x' })
+        assert s.aside && s.feed is .Channel && s.place.id == "UCr"
+        after(mut s, x, s.size.h - PLAYER * 0.5 - 8.0, .Char { ch: 'x' })
+        assert !s.aside
     }
 }
 

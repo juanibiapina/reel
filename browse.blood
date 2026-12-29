@@ -139,6 +139,14 @@ fn side_bar(mut v: ui.View<Msg>, s: App) {
     }
 }
 
+/// The name of a video's channel, which leads there. `says` is the name as it fits.
+fn channel_name(mut v: ui.View<Msg>, s: App, key: str, video: Video, says: str) {
+    // YouTube doesn't say whose a playlist is when its card doesn't.
+    if video.is_playlist() && video.channel_id.is_empty() { v.text_box(key, says, .Hug, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)); return }
+    let link = v.style(ui.Style { color: .Some(ink(0.75)), hover_color: .Some(ink(0.95)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.zero() })
+    v.button_styled(key, says, link, s.way_to_channel(video))
+}
+
 /// `named` is whether the channel's name is on it, as where they are all of one channel it is already there.
 fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32, named: bool) {
     let thumb_h = w * 9.0 / 16.0
@@ -146,7 +154,6 @@ fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32, named: bool) {
     let round = v.style(ui.Style { radius: 10.0 })
     let title = text_style(mut v, 13.0, ui.FACE_MEDIUM, 0.95)
     let meta = text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)
-    let link = v.style(ui.Style { color: .Some(ink(0.75)), hover_color: .Some(ink(0.95)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.zero() })
     let hit = v.style(ui.Style {
         radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(0.03)), pressed_bg: .Some(ink(0.05))
         font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero()
@@ -191,8 +198,7 @@ fn card(mut v: ui.View<Msg>, s: App, video: Video, w: f32, named: bool) {
             let name = if name_shown { fitted(mut v, video.channel, 12.0, ui.FACE_REGULAR, (w - 16.0 - rest).max(70.0)) } else { "" }
             let taken = if name_shown { v.measure_text(name, ui.Font.sized(12.0, ui.FACE_REGULAR)) + 8.0 } else { 0.0 }
             let detail = fitted(mut v, video.detail, 12.0, ui.FACE_REGULAR, w - 8.0 - taken)
-            if name_shown && !video.channel_id.is_empty() { v.button_styled("channel", name, link, .Visit(.Channel, Place { id: video.channel_id.clone(), title: video.channel.clone() })) }
-            else if name_shown { v.text_box("channel", name, .Hug, .Hug, meta) }
+            if name_shown { channel_name(mut v, s, "channel", video, name) }
             v.text_box("detail", detail, .Fill, .Hug, meta)
         }
     }

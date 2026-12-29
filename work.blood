@@ -13,6 +13,8 @@ enum Job {
     Row { id: str, locale: Locale }
     Subscribe { place: Place, on: bool, locale: Locale }
     Details { video: str, locale: Locale }
+    /// The channel a video is on.
+    Owner { video: str, locale: Locale }
     Comments { video: str, at: str, parent: str, locale: Locale }
     Transcript { video: str }
     /// More of the channel of a video that is about to end.
@@ -32,6 +34,7 @@ enum News {
     Row { id: str, videos: Option<Vec<Video>> }
     Subscribed { place: Place, on: bool }
     Details { details: Details }
+    Owner { video: str, place: Option<Place> }
     Comments { video: str, at: str, parent: str, more: str, found: Vec<Comment> }
     Transcript { video: str, lines: Option<Vec<Line>> }
     Following { video: str, videos: Option<Vec<Video>> }
@@ -79,6 +82,10 @@ fn run_job(move job: Job, jobs: std.sync.Channel<Job>, news: std.sync.Channel<Ne
         .Details { video, locale } => {
             let details = try { fetch_details(video, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
             tell(news, .Details { details: move details })
+        }
+        .Owner { video, locale } => {
+            let channel = try { fetch_details(video, locale)?.channel.clone() } catch { _ => Channel { id: "" } }
+            tell(news, .Owner { video, place: if channel.id.is_empty() { .None } else { .Some(Place { id: channel.id.clone(), title: channel.name.clone() }) } })
         }
         .Comments { video, at, parent, locale } => {
             let (found, more) = try { fetch_comments(at, parent, locale)? } catch { t => { tell(news, .NotDone { video, trouble: t, then: .None, comment: "" }); return } }
