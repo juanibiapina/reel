@@ -1,5 +1,5 @@
 /// Other views on a video: who disputes what it says, tested it, or sees it from another field. pi finds them,
-/// as `perspectives.md` asks it to, with only the tools in `perspectives.ts`. It takes minutes, so it goes on
+/// as `perspectives.md` asks it to, with only the tools in `perspectives.ts`. It takes a while, so it goes on
 /// while you watch, and what it found is kept.
 namespace reel
 
@@ -40,8 +40,8 @@ fn read_perspectives(answer: str) -> Perspectives fails { std.json.Bad } {
     Perspectives { videos, ..all }
 }
 
-/// `video` is its id, its title and what is said in it. Runs pi and gives what it wrote, or why there is nothing. An app isn't given the PATH of a terminal, so the
-/// login shell starts pi.
+/// Runs pi and gives what it wrote, or why there is nothing. `video` is its id, its title and what is said in
+/// it. An app isn't given the PATH of a terminal, so the login shell starts pi.
 fn ask_pi(video: str, login_shell: str) -> Result<str, str> needs { std.sys.Process } {
     let failed = Result<str, str>.Err("pi couldn't be started.")
     let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return failed }
@@ -97,6 +97,8 @@ fn App.look(mut s: App) {
 }
 
 fn App.hear_perspectives(mut s: App, ask: Ask, found: Option<Perspectives>, why: str) {
+    // Signed out in the meantime, nobody is waiting for it.
+    if !s.looking.contains(ask.video) { return }
     s.looking.remove(ask.video)
     let .Some(new) = found else { s.unfound.insert(ask.video.clone(), why.clone()); return }
     let kept: Vec<Found> = []
@@ -121,7 +123,7 @@ fn perspectives(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
     if s.looking.contains(d.id) {
         v.row("looking", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             ui.kit.spinner(mut v, "spin", 18.0, ink(0.6))
-            v.text_box("says", "Looking for who disputes, tested or limits what this says. It takes a few minutes, and goes on while you watch something else.", .Fill, .Hug, quiet)
+            v.text_box("says", "Looking for who disputes, tested or limits what this says. It takes a minute or two, and goes on while you watch something else.", .Fill, .Hug, quiet)
         }
         return
     }
@@ -204,7 +206,12 @@ test "other views are looked for once, kept, and opened where they matter, with 
         let _ = told(mut s, .OpenAt(Video { id: x.id.clone() }, 1208.0))
         assert s.on_screen("d2tFWZimpcw") && s.marked_at == 1208.0
         // Looking again and failing keeps what there was.
+        s.looking.insert("dQw4w9WgXcQ")
         s.hear_perspectives(s.asks[0].clone(), .None, "pi: no")
         assert s.found_for("dQw4w9WgXcQ").is_some() && s.unfound.contains("dQw4w9WgXcQ")
+        s.looking.insert("dQw4w9WgXcQ")
+        let _ = told(mut s, .SignOut)
+        s.hear_perspectives(s.asks[0].clone(), .Some(Perspectives { videos: [x.clone()] }), "")
+        assert s.found.is_empty() && s.keep_found
     }
 }

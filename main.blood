@@ -340,7 +340,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
             s.trouble = ""
             s.asking = true
         }
-        .SignOut => { s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.forget_library(); s.load(.Home) }
+        .SignOut => { s.signed_in = false; s.forget = true; Av.web_signout(); s.marks = Marks {}; s.marked = true; s.found.clear(); s.keep_found = true; s.looking = Set.new(); s.forget_library(); s.load(.Home) }
         .Open(video) => {
             if s.on_screen(video.id) && s.refusal.is_empty() {
                 s.aside = false
