@@ -13,7 +13,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
 - **Opens the way you left it:** the same page, with the way back from it, and the same video at its place, playing or paused, in the window or in the bar.
-- **Look around while it plays:** going back, or to any page, leaves the video playing in a bar under the lists. Click the bar to return to it. After 5 seconds there it streams at 480p or less. Back in the window the best quality returns within a minute, and the sound plays on through both changes.
+- **Look around while it plays:** the button in the corner, or going to any page, shrinks the video to a bar under the lists, where it plays on. Click the bar to return to it. After 5 seconds there it streams at 480p or less. Back in the window the best quality returns within a minute, and the sound plays on through both changes.
 - **When a video ends:** its picture moves up and stays in view. The panel comes in beside it, to like, save or comment, and a row of its channel's videos rises under it, what you haven't watched first. Nothing plays by itself, and playing it again puts everything back.
 - **Full screen:** the picture grows from its place to the display on one spring. Press again halfway and it turns around from where it is. When the video ends it returns to the window.
 

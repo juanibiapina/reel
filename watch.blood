@@ -139,11 +139,10 @@ fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, peek: Opti
 
 fn bar(mut v: ui.View<Msg>, s: App) {
     let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
-    // Everything on the row but the scrubber: four buttons, two times and the six gaps.
-    let rest: f32 = 4.0 * 36.0 + 2.0 * 56.0 + 6.0 * 12.0
+    // Everything on the row but the scrubber: three buttons, two times and the five gaps.
+    let rest: f32 = 3.0 * 36.0 + 2.0 * 56.0 + 5.0 * 12.0
     v.stack("bar", at(Rect { y: s.size.h - BAR })) { mut v =>
         v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
-            icon_button(mut v, "back", "Back", "chevron.left", .Back)
             let on = s.play.playing
             let over = s.play.over
             icon_button(mut v, "play", if over { "Play again" } else if on { "Pause" } else { "Play" }, if over { "arrow.counterclockwise" } else if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
@@ -151,7 +150,7 @@ fn bar(mut v: ui.View<Msg>, s: App) {
             scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, s.peek, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
             icon_button(mut v, "panel", if s.beside.open { "Hide details and comments" } else { "Details and comments" }, if s.beside.open { "sidebar.trailing" } else { "text.bubble" }, .Panel)
-            icon_button(mut v, "full", "Full screen", "arrow.up.left.and.arrow.down.right", .ToggleFull)
+            icon_button(mut v, "shrink", "Shrink to the bar", "arrow.down.right.and.arrow.up.left", .Back)
         }
     }
 }
@@ -185,12 +184,12 @@ test "pointing at the bar shows the place there, and a click goes to it" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
         let y = s.size.h - BAR * 0.5
         // The middle of the line.
-        for ev in [ui.Input.Move { x: 560.0, y }, ui.Input.Down { x: 560.0, y }, ui.Input.Up { x: 560.0, y }] {
+        for ev in [ui.Input.Move { x: 536.0, y }, ui.Input.Down { x: 536.0, y }, ui.Input.Up { x: 536.0, y }] {
             w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
             assert s.peek is .Some(part) && (part - 0.5).abs() < 0.01
         }
         assert (s.play.time - 300.0).abs() < 5.0
-        w.input_with(mut s, .Move { x: 560.0, y: 200.0 }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        w.input_with(mut s, .Move { x: 536.0, y: 200.0 }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
         assert s.peek.is_none()
         assert chapter_at([Chapter { title: "One", at: 15.0 }], 3.0).is_none()
     }
