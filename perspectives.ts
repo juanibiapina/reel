@@ -1,15 +1,18 @@
-// The only two things pi can do while it looks for other views on a video: search YouTube and read what a
-// video says. It reads the words of strangers, so it gets no shell and no files.
+// The only two things pi can do while it looks for other views on a video. The open reel does both, as the
+// person signed in to it. pi reads the words of strangers, so it gets no shell, no files and no network.
 import { execFile } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Type } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const run = promisify(execFile);
-const says = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
+const reel = join(fileURLToPath(import.meta.url), "../../MacOS/reel");
+
+async function ask(signal: AbortSignal | undefined, ...words: string[]) {
+  const { stdout } = await promisify(execFile)(reel, words, { signal, maxBuffer: 16 * 1024 * 1024 });
+  return { content: [{ type: "text" as const, text: stdout || "Nothing found." }], details: {} };
+}
 
 export default function (pi: ExtensionAPI) {
   pi.registerTool({
@@ -17,47 +20,14 @@ export default function (pi: ExtensionAPI) {
     label: "Search",
     description: "Searches YouTube. One video a line: id, length, channel, title.",
     parameters: Type.Object({ words: Type.String() }),
-    async execute(_id, { words }, signal) {
-      const { stdout } = await run(
-        "yt-dlp",
-        ["--flat-playlist", "--print", "%(id)s\t%(duration_string)s\t%(channel)s\t%(title)s", "--", `ytsearch10:${words}`],
-        { signal },
-      );
-      return says(stdout || "Nothing found.");
-    },
+    execute: (_id, { words }, signal) => ask(signal, "find", words),
   });
 
   pi.registerTool({
     name: "transcript",
     label: "Transcript",
-    description: "What is said in a video, after its channel and title. Each line starts with the second it is said at.",
-    parameters: Type.Object({ id: Type.String({ pattern: "^[A-Za-z0-9_-]{11}$" }) }),
-    async execute(_id, { id }, signal) {
-      const dir = await mkdtemp(join(tmpdir(), "reel-"));
-      try {
-        const { stdout } = await run(
-          "yt-dlp",
-          ["--skip-download", "--no-simulate", "--print", "%(channel)s: %(title)s", "--write-subs", "--write-auto-subs", "--sub-langs", "en,en-US,en-GB,.*-orig",
-            "--sub-format", "json3", "-o", join(dir, "said"), "--", `https://www.youtube.com/watch?v=${id}`],
-          { signal },
-        );
-        const file = (await readdir(dir)).sort()[0];
-        if (!file) return says(`${stdout}No transcript.`);
-        const lines: string[] = [];
-        let from = -Infinity;
-        for (const event of JSON.parse(await readFile(join(dir, file), "utf8")).events) {
-          const text = (event.segs ?? []).map((s: { utf8?: string }) => s.utf8 ?? "").join("").replace(/\s+/g, " ").trim();
-          if (!text) continue;
-          const at = Math.floor(event.tStartMs / 1000);
-          if (at - from >= 20) {
-            lines.push(`${at} ${text}`);
-            from = at;
-          } else lines[lines.length - 1] += ` ${text}`;
-        }
-        return says(`${stdout}${lines.join("\n")}`);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    },
+    description: "What is said in a video, one line at a time: when, text.",
+    parameters: Type.Object({ id: Type.String({ description: "The video's id" }) }),
+    execute: (_id, { id }, signal) => ask(signal, "transcript", id),
   });
 }

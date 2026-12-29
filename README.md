@@ -6,7 +6,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Your library down the side:** history, Watch Later, playlists with a row of videos each, and every subscription with its count of new videos. For You has YouTube's recommendations. Pin a playlist, in its row or on its own page, to keep it in the side above the subscriptions.
 - **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
 - **Transcript:** what is said, beside the video, going along with it. Click a line to go there. Scroll away to read on, and *Back to now* returns.
-- **Related, as a scientist means it:** videos that dispute the one you watch, tested what it says, or see it from another field, each with its reason and opened where it matters. YouTube's recommendations have no part in it. [pi](https://pi.dev) looks for them when you ask, with `yt-dlp`, while you keep watching, and reel keeps what it finds.
+- **Related, as a scientist means it:** videos that dispute the one you watch, tested what it says, or see it from another field, each with its reason and opened where it matters. YouTube's recommendations have no part in it. [pi](https://pi.dev) looks for them when you ask, searching and reading transcripts through reel, while you keep watching, and reel keeps what it finds.
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
 - **Account:** reel is for one signed in person. You sign in once, on Google's own page, and the player, the lists and the comments all use that login. It stays in reel's own WebKit store, apart from your browsers. When Google wants a new sign in, the lists show a button for it. `reel signout` forgets it.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
@@ -52,7 +52,7 @@ A command that can't be done says why on stderr and exits with 1.
 
 ## Build
 
-Needs Blood 0.0.19 and the Xcode Command Line Tools. The Related tab also needs pi, signed in, and `yt-dlp`.
+Needs Blood 0.0.19 and the Xcode Command Line Tools. The Related tab also needs pi, signed in.
 
 ```sh
 blood test

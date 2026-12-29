@@ -62,6 +62,15 @@ fn read_lines(answer: [u8]) -> Vec<Line> fails { std.json.Bad } {
     out
 }
 
+const NO_TRANSCRIPT: str = "YouTube has no transcript of this video."
+
+/// One line each: when, text.
+fn said_text(lines: Vec<Line>) -> str {
+    let out = ""
+    for x in lines { out.push("${clock(x.at)}\t${x.text}\n") }
+    out
+}
+
 fn App.ask_transcript(mut s: App) {
     let .Some(video) = s.video.clone() else { return }
     if !(s.beside.said.state is .Unasked | .Failed) { return }
@@ -121,7 +130,7 @@ fn transcript(mut v: ui.View<Msg>, s: App) {
     let quiet = text_style(mut v, 13.0, ui.FACE_REGULAR, 0.6)
     match t.state {
         .Unasked | .Coming => { v.row("wait", ui.Box { justify: .Center }) { mut v => ui.kit.spinner(mut v, "spin", 18.0, ink(0.6)) }; return }
-        .Missing => { v.text_box("none", "YouTube has no transcript of this video.", .Fill, .Hug, quiet); return }
+        .Missing => { v.text_box("none", NO_TRANSCRIPT, .Fill, .Hug, quiet); return }
         .Failed => {
             v.text_box("failed", if s.signed_in { "YouTube didn't give the transcript." } else { "Sign in to see the transcript." }, .Fill, .Hug, quiet)
             word_button(mut v, "again", "Try again", .Tab(.Transcript))

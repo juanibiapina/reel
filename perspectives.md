@@ -1,4 +1,4 @@
-Find videos that help a scientist think critically about the YouTube video given at the end.
+Find videos that help a scientist think critically about the YouTube video whose transcript is at the end.
 
 Read what the video says and find the claims it rests on. Then look for videos that engage with those claims from somewhere else: people who dispute them, who tested them, who explain the same facts another way, who show where they stop holding, or who see them from another field. A video that agrees and adds nothing is of no use here, however similar it is. Popularity says nothing about worth.
 
@@ -11,7 +11,7 @@ Answer with at most 6 videos, the most useful first, and with none when none is 
     "id": "the video's id",
     "title": "its title",
     "channel": "its channel",
-    "at": 0,
+    "at": "12:34",
     "relation": "how it relates to the claim, in one to three words, such as Disputes, Tests, Limits, Explains differently",
     "claim": "the claim it answers, in at most 12 words",
     "why": "what it adds and what evidence it stands on, in one or two short sentences"
@@ -20,6 +20,4 @@ Answer with at most 6 videos, the most useful first, and with none when none is 
   "missing": "what you looked for and did not find, in one sentence"
 }
 
-`at` is the second at which the part that matters starts, a whole number. Any other time you mention is for a person, so write it as minutes and seconds, like 31:29.
-
-Video:
+`at` is when the part that matters starts, as the transcript writes it.

@@ -530,23 +530,29 @@ fn App.follow(mut s: App) needs { Av } {
 }
 
 /// Hears one `reel COMMAND` out, does it, and answers.
-fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd) needs { Av, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
+fn answer_call(mut s: App, mut r: ui.app.Runner<Win, Msg>, listener: std.os.Fd, calls: std.sync.Channel<Call>) needs { Av, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs } {
     let caller = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return }
-    try {
-        let words = read_all(caller)?.split("\n")
-        let said = match move understand(s, words) {
-            .Say(text) => "ok\n${text}"
-            .No(why) => "no\n${why}"
-            .Do(msg) => {
-                if msg is .Quit { r.request_quit() }
-                if msg is .Reload { s.apply(load_settings()) }
-                let cmds: ui.Cmds<Msg> = ui.Cmds.new()
-                on(mut s, move msg, mut cmds)
-                "ok\n"
+    let words = (read_all(caller) catch { std.sys.IoError { .. } => "" }).split("\n")
+    let said = match move understand(s, words) {
+        .Later(question) => {
+            match move calls.send(Call { caller, question, locale: s.locale() }) {
+                .Ok(_) => {}
+                .Err(.Full { item }) => hang_up(move item)
+                .Err(.Closed { item }) => hang_up(move item)
             }
+            return
         }
-        std.sys.Net.send(caller, std.bytes.of_str(said))?
-    } catch { std.sys.IoError { .. } => {} }
+        .Say(text) => "ok\n${text}"
+        .No(why) => "no\n${why}"
+        .Do(msg) => {
+            if msg is .Quit { r.request_quit() }
+            if msg is .Reload { s.apply(load_settings()) }
+            let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+            on(mut s, move msg, mut cmds)
+            "ok\n"
+        }
+    }
+    std.sys.Net.send(caller, std.bytes.of_str(said)) catch { std.sys.IoError { .. } => {} }
     std.sys.Net.close_quiet(move caller)
     r.invalidate_all()
 }
@@ -563,7 +569,7 @@ fn see_window(mut s: App, mut r: ui.app.Runner<Win, Msg>) {
     }
 }
 
-fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, calls: std.sync.Channel<Call>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in, silent: std.sys.Env.var("REEL_SILENT").is_some() }
     s.marks = load_marks(s.home)
     s.found = load_perspectives(s.home)
@@ -593,7 +599,7 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.s
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item) }
         if s.video.is_some() { s.follow(); see_window(mut s, mut r); r.invalidate(.Main) }
         if s.asking { s.asking = false; if s.log_in() { s.load(.New) } }
-        if s.called { s.called = false; answer_call(mut s, mut r, listener) }
+        if s.called { s.called = false; answer_call(mut s, mut r, listener, calls) }
         let now = Option<Left>.Some(s.left())
         if now != left { let _ = Net.keep(left_path(s.home), std.bytes.of_str(std.json.encode(s.left()))); left = now }
         if s.stage.covering(s.now) { r.invalidate_all() }
@@ -622,6 +628,7 @@ pub fn main() -> u8 {
         let jobs = std.sync.Channel.new<Job>(0)
         let quiet = std.sync.Channel.new<Job>(0)
         let asks = std.sync.Channel.new<Ask>(0)
+        let calls = std.sync.Channel.new<Call>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
         let signed_in = Av.login() == 1
@@ -638,10 +645,14 @@ pub fn main() -> u8 {
             let i = fork { work(quiet, news) }
             let j = fork { work(quiet, news) }
             let k = fork { work_perspectives(asks, news, login_shell) }
-            window(jobs, quiet, asks, thumbs, news, signed_in, listener)
+            let l = fork { work_calls(calls) }
+            let m = fork { work_calls(calls) }
+            let n = fork { work_calls(calls) }
+            window(jobs, quiet, asks, calls, thumbs, news, signed_in, listener)
             jobs.close()
             quiet.close()
             asks.close()
+            calls.close()
             thumbs.close()
             std.tasks.Task.cancel(move a)
             std.tasks.Task.cancel(move b)
@@ -654,12 +665,16 @@ pub fn main() -> u8 {
             std.tasks.Task.cancel(move i)
             std.tasks.Task.cancel(move j)
             std.tasks.Task.cancel(move k)
+            std.tasks.Task.cancel(move l)
+            std.tasks.Task.cancel(move m)
+            std.tasks.Task.cancel(move n)
         }
         std.sys.Net.close_quiet(move listener)
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move quiet)
         std.sync.Channel.release(move asks)
+        std.sync.Channel.close_drain(move calls) { move call => hang_up(move call) }
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)
         0

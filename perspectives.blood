@@ -5,7 +5,7 @@ namespace reel
 
 /// One video that answers another. `at` is where in it the part that matters starts.
 @derive(Eq, Show, std.Json)
-struct Perspective { id: str, title: str = "", channel: str = "", at: u64 = 0, relation: str = "", claim: str = "", why: str = "" }
+struct Perspective { id: str, title: str = "", channel: str = "", at: str = "", relation: str = "", claim: str = "", why: str = "" }
 
 @derive(Eq, Show, std.Json)
 struct Perspectives { videos: Vec<Perspective> = [], weight: str = "", missing: str = "" }
@@ -40,14 +40,14 @@ fn read_perspectives(answer: str) -> Perspectives fails { std.json.Bad } {
     Perspectives { videos, ..all }
 }
 
-/// Runs pi and gives what it wrote, or why there is nothing. An app isn't given the PATH of a terminal, so the
+/// `video` is its id, its title and what is said in it. Runs pi and gives what it wrote, or why there is nothing. An app isn't given the PATH of a terminal, so the
 /// login shell starts pi.
 fn ask_pi(video: str, login_shell: str) -> Result<str, str> needs { std.sys.Process } {
     let failed = Result<str, str>.Err("pi couldn't be started.")
     let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return failed }
     let cmd = std.sys.command(login_shell)
     for a in ["-lc", "exec pi \"$@\"", "reel", "-p", "--no-session", "--no-skills", "--no-context-files", "--no-extensions", "--no-builtin-tools", "--no-mcp",
-              "-e", "${app}/Resources/perspectives.ts", "@${app}/Resources/perspectives.md", "https://www.youtube.com/watch?v=${video}"] { cmd.args.push(a.clone()) }
+              "-e", "${app}/Resources/perspectives.ts", "@${app}/Resources/perspectives.md", video.clone()] { cmd.args.push(a.clone()) }
     cmd.cwd = "${app}/Resources"
     let pi = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { _ => return failed }
     let began = std.perf.now_ns()
@@ -70,7 +70,10 @@ fn ask_pi(video: str, login_shell: str) -> Result<str, str> needs { std.sys.Proc
 fn work_perspectives(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, login_shell: str) needs { Net, std.sys.Process } {
     loop {
         let ask = asks.recv() catch { _ => break }
-        match move ask_pi(ask.video, login_shell) {
+        // Without what is said there is nothing to look for, and pi would only guess from the title.
+        let said = fetch_transcript(ask.video) catch { t => { tell(news, .Perspectives { ask, found: .None, why: "The transcript: ${t.text()}" }); continue } }
+        if said.is_empty() { tell(news, .Perspectives { ask, found: .None, why: NO_TRANSCRIPT }); continue }
+        match move ask_pi("Video ${ask.video}: ${ask.title}\n\n${said_text(said)}", login_shell) {
             .Err(why) => tell(news, .Perspectives { ask, found: .None, why })
             .Ok(answer) => {
                 let found = try { read_perspectives(answer)? }.ok()
@@ -148,7 +151,7 @@ fn perspective(mut v: ui.View<Msg>, s: App, x: Perspective, w: f32) {
     let round = v.style(ui.Style { radius: 7.0 })
     let video = Video { id: x.id.clone(), title: x.title.clone(), channel: x.channel.clone() }
     v.stack(x.id, ui.Box {}) { mut v =>
-        v.button_box("action", x.title, .Fill, .Fill, hit, .OpenAt(video.clone(), x.at.to_f64()))
+        v.button_box("action", x.title, .Fill, .Fill, hit, .OpenAt(video.clone(), seek_target(x.at, 0.0) ?? 0.0))
         v.col("face", ui.Box { gap: 8.0 }) { mut v =>
             v.row("video", ui.Box { gap: 12.0 }) { mut v =>
                 v.stack("thumb", ui.Box { w: .Fixed(135.0), h: .Fixed(76.0), style: frame }) { mut v =>
@@ -162,7 +165,7 @@ fn perspective(mut v: ui.View<Msg>, s: App, x: Perspective, w: f32) {
                     v.decorative()
                     let who = fitted(mut v, x.channel, 12.0, ui.FACE_REGULAR, room)
                     if !who.is_empty() { channel_name(mut v, s, "who", video, who) }
-                    v.text_box("at", "From ${clock(x.at.to_f64())}", .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6))
+                    v.text_box("at", "From ${x.at}", .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6))
                     v.decorative()
                 }
             }
@@ -178,11 +181,11 @@ test "pi's answer is read with words around it, and without videos that can't be
     let said = """
 Here it is:
 ```json
-{"videos":[{"id":"d2tFWZimpcw","title":"A","at":1208,"relation":"Disputes","extra":1},{"id":"made up"}],"weight":"small"}
+{"videos":[{"id":"d2tFWZimpcw","title":"A","at":"20:08","relation":"Disputes","extra":1},{"id":"made up"}],"weight":"small"}
 ```
 """
     let found = read_perspectives(said)?
-    assert found.videos == [Perspective { id: "d2tFWZimpcw", title: "A", at: 1208, relation: "Disputes" }] && found.weight == "small"
+    assert found.videos == [Perspective { id: "d2tFWZimpcw", title: "A", at: "20:08", relation: "Disputes" }] && found.weight == "small"
     assert (try { read_perspectives("I couldn't.")? }).is_err()
 }
 
@@ -195,7 +198,7 @@ test "other views are looked for once, kept, and opened where they matter, with 
         assert s.asks == [Ask { video: "dQw4w9WgXcQ", title: "Song" }]
         // The answer comes while something else is on.
         let _ = told(mut s, .Open(Video { id: "e4TFD2PfVPw" }))
-        let x = Perspective { id: "d2tFWZimpcw", title: "No", at: 1208 }
+        let x = Perspective { id: "d2tFWZimpcw", title: "No", at: "20:08" }
         s.hear_perspectives(s.asks[0].clone(), .Some(Perspectives { videos: [x.clone()] }), "")
         assert s.looking.is_empty() && s.keep_found && s.found_for("dQw4w9WgXcQ") == .Some(Perspectives { videos: [x.clone()] })
         let _ = told(mut s, .OpenAt(Video { id: x.id.clone() }, 1208.0))

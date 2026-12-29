@@ -19,7 +19,8 @@ reel controls the reel app, and opens it when it isn't running.
   reel panel [on|off|TAB]   beside the video: comments, transcript, chapters, about or related
   reel like [on|off]        the video
   reel chapters             of the video, one a line: time, title
-  reel transcript           what is said in the video, one a line: time, text
+  reel find WORDS...        what a search finds, one a line as in list, with the window left as it is
+  reel transcript [URL|ID]  what is said in the open video or another, one a line: time, text
   reel related [find]       other views on the video, one a line: id, time, relation, channel, title; find looks for them
   reel comments             the comments shown so far, one a line: id, likes, author, text
   reel volume 0-100         until the app quits; the settings file holds the lasting one
@@ -132,7 +133,39 @@ fn tab_named(name: str) -> Option<Tab> {
     match name { "comments" => .Some(.Comments), "transcript" => .Some(.Transcript), "chapters" => .Some(.Chapters), "about" => .Some(.About), "related" => .Some(.Related), _ => .None }
 }
 
-enum Answer { Do(Msg), Say(str), No(str) }
+/// What only YouTube can answer.
+enum Question { Find(str), Said(str) }
+
+/// Somebody waiting for the answer to one.
+linear struct Call { caller: std.os.Fd, question: Question, locale: Locale }
+
+enum Answer { Do(Msg), Say(str), No(str), Later(Question) }
+
+fn hang_up(move call: Call) needs { std.sys.Net } {
+    let Call { caller, .. } = move call
+    std.sys.Net.close_quiet(move caller)
+}
+
+/// Answers what takes a while, so the window doesn't wait for it.
+fn work_calls(calls: std.sync.Channel<Call>) needs { Net, std.sys.Net } {
+    loop {
+        let Call { caller, question, locale } = calls.recv() catch { _ => break }
+        let said = try {
+            match question {
+                .Find(words) => {
+                    let out = "ok\n"
+                    load_feed(.Search, words, locale, Place {}, 1) { move page => for v in page { if !v.is_playlist() { out.push(listed(v)) } } }?
+                    out
+                }
+                .Said(video) => { let lines = fetch_transcript(video)?; if lines.is_empty() { "no\n${NO_TRANSCRIPT}" } else { "ok\n${said_text(lines)}" } }
+            }
+        } catch { t => "no\n${t.text()}" }
+        std.sys.Net.send(caller, std.bytes.of_str(said)) catch { std.sys.IoError { .. } => {} }
+        std.sys.Net.close_quiet(move caller)
+    }
+}
+
+fn listed(v: Video) -> str { "${v.id}\t${v.length}\t${v.channel}\t${v.title}\n" }
 
 /// What a command means for the app as it is now.
 fn understand(s: App, words: Vec<str>) -> Answer {
@@ -144,6 +177,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "status" => .Say(if rest == "--json" { "${std.json.encode(status_of(s))}\n" } else { status_of(s).text() })
         "open" => match video_id(rest) { .Some(id) => .Do(.Open(Video { id })), .None => .No("That isn't a YouTube link or video id.") }
         "search" => if rest.trim().is_empty() { .No("Search for what?") } else { .Do(.Search(rest)) }
+        "find" => if rest.trim().is_empty() { .No("Find what?") } else { .Later(.Find(rest)) }
         "show" => match feed_named(rest) { .Some(f) => .Do(.Show(f)), .None => match pinned_named(s, rest.trim()) { .Some(place) => .Do(.Visit(.Playlist, place)), .None => .No("Show ${PAGE_NAMES}, or a playlist you pinned.") } }
         "pin" => if !(s.feed is .Playlist) { .No("Open a playlist first.") } else if rest.is_empty() || rest == "on" { .Do(.Pin(s.place.clone(), true)) } else if rest == "off" { .Do(.Pin(s.place.clone(), false)) } else { .No("Pin is on or off.") }
         "channels" => {
@@ -160,7 +194,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         }
         "list" => {
             let out = ""
-            for x in s.sections { for v in x.videos { out.push("${v.id}\t${v.length}\t${v.channel}\t${v.title}\n") } }
+            for x in s.sections { for v in x.videos { out.push(listed(v)) } }
             .Say(out)
         }
         "play" => if !watching { idle } else if s.play.playing { .Say("") } else { .Do(.TogglePlay) }
@@ -184,22 +218,18 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             if s.beside.details is .Some(d) { for c in d.chapters { out.push("${clock(c.at)}\t${c.title}\n") } }
             .Say(out)
         }
-        "transcript" => match s.beside.said.state {
-            .Here => {
-                let out = ""
-                for x in s.beside.said.lines { out.push("${clock(x.at)}\t${x.text}\n") }
-                .Say(out)
-            }
-            .Missing => .No("YouTube has no transcript of this video.")
+        "transcript" => if !rest.is_empty() { match video_id(rest) { .Some(id) => .Later(.Said(id)), .None => .No("That isn't a YouTube link or video id.") } } else { match s.beside.said.state {
+            .Here => .Say(said_text(s.beside.said.lines))
+            .Missing => .No(NO_TRANSCRIPT)
             _ => if watching { .No("It isn't here yet. Show it first, with reel panel transcript.") } else { idle }
-        }
+        } }
         "related" => {
             let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
             if s.looking.contains(d.id) { return .No("Still looking.") }
             if rest == "find" { return .Do(.Look) }
             let .Some(all) = s.found_for(d.id) else { return .No(s.unfound.lookup(d.id) ?? "Not looked for yet. reel related find does.") }
             let out = ""
-            for x in all.videos { out.push("${x.id}\t${clock(x.at.to_f64())}\t${x.relation}\t${x.channel}\t${x.title}\n") }
+            for x in all.videos { out.push("${x.id}\t${x.at}\t${x.relation}\t${x.channel}\t${x.title}\n") }
             .Say(out)
         }
         "comments" => {
@@ -286,5 +316,8 @@ test "commands that need a video say so" {
     let s = App { tick_fd: 0 }
     for verb in ["play", "pause", "toggle", "full", "stop", "back"] { assert understand(s, [verb.clone()]) is .No(_) }
     assert understand(s, ["search", "two", "words"]) is .Do(.Search(q)) && q == "two words"
+    assert understand(s, ["find", "two", "words"]) is .Later(.Find(q)) && q == "two words"
+    // Another video's transcript needs none open.
+    assert understand(s, ["transcript", "dQw4w9WgXcQ"]) is .Later(.Said(id)) && id == "dQw4w9WgXcQ"
     assert understand(s, ["volume", "101"]) is .No(_) && understand(s, ["dance"]) is .No(_)
 }
