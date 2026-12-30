@@ -97,13 +97,15 @@ fn read_details(id: str, answer: [u8]) -> Details fails { std.json.Bad } {
     d.rating = match text_at(std.json.Cursor.new(like), "likeStatus")? { "LIKE" => .Like, "DISLIKE" => .Dislike, _ => .None }
     let list = part(all, "macroMarkersListEntity")?
     if text_at(std.json.Cursor.new(list), "markersList.markerType")? == "MARKER_TYPE_CHAPTERS" {
-        if dig(std.json.Cursor.new(list), "markersList.markers")? is .Some(marks) {
+        if dig(std.json.Cursor.new(list), "markersList.markers")? is .Some(cursor) {
+            let marks = cursor
             while marks.next_elem()? is .Some(m) { d.chapters.push(Chapter { title: words(m, "title")?, at: number_at(m, "startMillis")?.to_f64() / 1000.0 }) }
         }
     }
     d.about = words(std.json.Cursor.new(part(all, "expandableVideoDescriptionBodyRenderer")?), "descriptionBodyText")?
     if d.chapters.is_empty() { d.chapters = chapters_in(d.about) }
-    if dig(all, "engagementPanels")? is .Some(panels) {
+    if dig(all, "engagementPanels")? is .Some(cursor) {
+        let panels = cursor
         while panels.next_elem()? is .Some(p) {
             if text_at(p, "engagementPanelSectionListRenderer.panelIdentifier")? != "comment-item-section" { continue }
             let title = "engagementPanelSectionListRenderer.header.engagementPanelTitleHeaderRenderer"
@@ -127,7 +129,8 @@ fn read_comments(answer: [u8], parent: str) -> (Vec<Comment>, str) fails { std.j
     let out: Vec<Comment> = []
     let at = "continuationContents.itemSectionContinuation"
     let all = std.json.Cursor.new(answer)
-    if dig(all, "${at}.contents")? is .Some(items) {
+    if dig(all, "${at}.contents")? is .Some(cursor) {
+        let items = cursor
         while items.next_elem()? is .Some(item) {
             // The answers come after the comment they answer.
             let .Some(c) = dig(item, "commentThreadRenderer.comment.commentRenderer")? else { continue }

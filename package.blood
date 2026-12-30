@@ -17,4 +17,5 @@ Package {
             frameworks: ["AppKit", "QuartzCore", "WebKit"]
         }
     }
+    toolchain: "0.0.23"
 }

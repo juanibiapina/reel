@@ -161,7 +161,8 @@ fn words(c: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
     let plain = text_at(c, "${path}.simpleText")?
     if !plain.is_empty() { return plain }
     let out = ""
-    if dig(c, "${path}.runs")? is .Some(runs) {
+    if dig(c, "${path}.runs")? is .Some(cursor) {
+        let runs = cursor
         while runs.next_elem()? is .Some(run) { out.push(text_at(run, "text")?) }
     }
     out
@@ -176,7 +177,8 @@ fn lockup(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     let channel = ""
     let detail = ""
     let first = true
-    if dig(c, "metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows")? is .Some(rows) {
+    if dig(c, "metadata.lockupMetadataViewModel.metadata.contentMetadataViewModel.metadataRows")? is .Some(cursor) {
+        let rows = cursor
         while rows.next_elem()? is .Some(row) {
             let .Some(parts) = dig(row, "metadataParts")? else { continue }
             while parts.next_elem()? is .Some(p) {
@@ -212,7 +214,8 @@ fn channel_of(c: std.json.Cursor) -> str fails { std.json.Bad } {
 
 /// Where the menu's "Go to channel" goes. `press` is the way to the command that opens the menu.
 fn channel_in_menu(c: std.json.Cursor, press: str) -> str fails { std.json.Bad } {
-    if dig(c, "${press}.showMenuCommand.menu.menuRenderer.items")? is .Some(items) {
+    if dig(c, "${press}.showMenuCommand.menu.menuRenderer.items")? is .Some(cursor) {
+        let items = cursor
         while items.next_elem()? is .Some(item) {
             let id = text_at(item, "menuNavigationItemRenderer.navigationEndpoint.browseEndpoint.browseId")?
             if id.starts_with("UC") { return id }
@@ -235,10 +238,12 @@ fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     let detail = ""
     let line_no: u64 = 0
     let item_no: u64 = 0
-    if dig(c, "metadata.tileMetadataRenderer.lines")? is .Some(all) {
+    if dig(c, "metadata.tileMetadataRenderer.lines")? is .Some(cursor) {
+        let all = cursor
         while all.next_elem()? is .Some(line) {
             let views = false
-            if dig(line, "lineRenderer.items")? is .Some(items) {
+            if dig(line, "lineRenderer.items")? is .Some(cursor) {
+                let items = cursor
                 while items.next_elem()? is .Some(item) {
                     if dig(item, "lineItemRenderer.badge.adBadgeViewModel")? is .Some(_) { return .None }
                     if text_at(item, "lineItemRenderer.icon.iconType")?.starts_with("PLAY_ARROW") { views = true }
@@ -256,7 +261,8 @@ fn tile(c: std.json.Cursor) -> Option<Video> fails { std.json.Bad } {
     }
     let length = ""
     let watched: u64 = 0
-    if dig(c, "header.tileHeaderRenderer.thumbnailOverlays")? is .Some(overlays) {
+    if dig(c, "header.tileHeaderRenderer.thumbnailOverlays")? is .Some(cursor) {
+        let overlays = cursor
         while overlays.next_elem()? is .Some(o) {
             if length.is_empty() { length = words(o, "thumbnailOverlayTimeStatusRenderer.text")? }
             if watched == 0 { watched = number_at(o, "thumbnailOverlayResumePlaybackRenderer.percentDurationWatched")? }

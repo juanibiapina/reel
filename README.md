@@ -52,7 +52,7 @@ A command that can't be done says why on stderr and exits with 1.
 
 ## Build
 
-Needs Blood 0.0.19 and the Xcode Command Line Tools. The Related tab also needs pi, signed in.
+Needs Blood and the Xcode Command Line Tools. The Related tab also needs pi, signed in.
 
 ```sh
 blood test

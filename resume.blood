@@ -71,7 +71,8 @@ fn left_path(home: str) -> str { "${home}/Library/Application Support/reel/left.
 fn read_left(text: str) -> Left fails { std.json.Bad } {
     let c = std.json.Cursor.new(std.bytes.of_str(text))
     let trail: Vec<Step> = []
-    if c.get_field("trail")? is .Some(steps) {
+    if c.get_field("trail")? is .Some(cursor) {
+        let steps = cursor
         while steps.next_elem()? is .Some(step) { if known<Step>(.Some(step)) is .Some(x) { trail.push(x.clone()) } }
     }
     Left {
