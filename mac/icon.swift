@@ -1,4 +1,4 @@
-// Path trace the app icon: a film reel wound with light, with a play button cut through its hub.
+// Path trace the app icon: a film reel wound with light, with YouTube's play button for a hub.
 // Run `swift mac/icon.swift` after a change here: it writes mac/Reel.icns, which app.sh copies.
 import AppKit
 import Metal
@@ -9,13 +9,13 @@ using namespace metal;
 
 struct Params { uint size; uint first; uint count; uint total; };
 struct Hit { float d; int id; };
-enum { TILE, FLANGE, FILM };
+enum { TILE, FLANGE, FILM, BADGE };
 
 uint next(thread uint &s) { s = s * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
 float rnd(thread uint &s) { return float(next(s) >> 8) / 16777216.0; }
 
 constant float R = 0.725;       // flange
-constant float PACK = 0.665;    // wound film
+constant float PACK = 0.695;    // wound film
 constant float HALF = 0.115;    // half the film's width
 constant float PLATE = 0.032;   // half a flange's thickness
 
@@ -23,7 +23,10 @@ float3x3 tilt() {
     float a = -0.36, b = -0.40;
     float3x3 y = float3x3(float3(cos(a), 0, -sin(a)), float3(0, 1, 0), float3(sin(a), 0, cos(a)));
     float3x3 x = float3x3(float3(1, 0, 0), float3(0, cos(b), sin(b)), float3(0, -sin(b), cos(b)));
-    return x * y;
+    // Turned back in its own plane, so the badge sits level.
+    float c = -0.148;
+    float3x3 z = float3x3(float3(cos(c), sin(c), 0), float3(-sin(c), cos(c), 0), float3(0, 0, 1));
+    return x * y * z;
 }
 constant float3 CENTRE = float3(-0.035, 0.05, 0.50);
 
@@ -35,13 +38,18 @@ float squircle(float2 p) {
 }
 
 float play(float2 p) {
-    const float k = sqrt(3.0), r = 0.17;
-    p = p.yx;
+    const float k = sqrt(3.0), r = 0.112;
+    p = float2(p.y, p.x + 0.018);
     p.x = abs(p.x) - r;
     p.y = p.y + r / k;
     if (p.x + k * p.y > 0.0) p = float2(p.x - k * p.y, -k * p.x - p.y) / 2.0;
     p.x -= clamp(p.x, -2.0 * r, 0.0);
-    return -length(p) * sign(p.y) - 0.045;
+    return -length(p) * sign(p.y) - 0.014;
+}
+
+float badge(float2 p) {
+    float2 q = max(abs(p) - float2(0.335, 0.236) + 0.135, 0.0);
+    return pow(pow(q.x, 2.4) + pow(q.y, 2.4), 1.0 / 2.4) - 0.135;
 }
 
 float holes(float2 p) {
@@ -49,7 +57,7 @@ float holes(float2 p) {
     float a = atan2(p.y, p.x) - step * 0.5;
     a = a - step * round(a / step);
     float2 q = length(p) * float2(cos(a), sin(a));
-    return length(q - float2(0.505, 0.0)) - 0.122;
+    return length(q - float2(0.555, 0.0)) - 0.105;
 }
 
 float extrude(float flat, float z, float half_depth, float bevel) {
@@ -69,10 +77,13 @@ Hit scene(float3 w, float3x3 back) {
     float plates = min(front, rear) * 0.9;
     if (plates < h.d) h = { plates, FLANGE };
 
+    float hub = extrude(max(badge(p.xy), -play(p.xy)), p.z - HALF - 2.0 * PLATE - 0.02, 0.035, 0.016) * 0.9;
+    if (hub < h.d) h = { hub, BADGE };
+
     float film = extrude(r - PACK, p.z, HALF - 0.012, 0.004);
     // The loose end runs off the bottom of the reel and out of the tile.
     float2 t = float2(p.x, p.y + PACK - 0.012);
-    float bend = 0.045 * max(t.x, 0.0) * max(t.x, 0.0);
+    float bend = 0.13 * max(t.x, 0.0) * max(t.x, 0.0);
     float strip = max(abs(t.y - bend) - 0.004, -t.x);
     float tail = max(strip, abs(p.z) - HALF + 0.012);
     tail = max(tail, squircle(w.xy * 9.0 / (9.0 - w.z)) + 0.004) * 0.8;
@@ -95,8 +106,8 @@ float3 normal(float3 p, float3x3 back) {
 // Lamp white at the hub, through amber, to vermilion at the outer turns.
 float3 lamp(float3 p) {
     float r = length(p.xy);
-    float3 hub = float3(3.4, 2.0, 0.85), amber = float3(2.5, 0.52, 0.035), outer = float3(1.9, 0.10, 0.06);
-    float3 c = mix(hub, amber, smoothstep(0.10, 0.42, r));
+    float3 hub = float3(3.6, 3.3, 3.0), amber = float3(2.5, 0.52, 0.035), outer = float3(1.9, 0.10, 0.06);
+    float3 c = mix(hub, amber, smoothstep(0.24, 0.42, r));
     c = mix(c, outer, smoothstep(0.42, 0.66, r));
     float turns = 0.90 + 0.10 * sin(r * 190.0);
     return c * turns;
@@ -147,6 +158,7 @@ kernel void trace(texture2d<float, access::read_write> image [[texture(0)]],
 
             float3 base; float power, f0;
             if (h.id == TILE) { base = mix(float3(0.018, 0.022, 0.045), float3(0.05, 0.062, 0.115), smoothstep(-1.0, 1.0, p.y)); power = 60; f0 = 0.04; }
+            else if (h.id == BADGE) { base = float3(0.75, 0.004, 0.012); power = 900; f0 = 0.04; light += through * float3(0.60, 0.001, 0.008) * mix(0.45, 1.25, smoothstep(-0.25, 0.25, (back * (p - CENTRE)).y)); }
             else {
                 base = float3(0.022, 0.024, 0.034); power = 300; f0 = 0.34;
                 // Turned metal: fine grooves around the hub spread its reflections into rays.
