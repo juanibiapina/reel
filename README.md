@@ -82,4 +82,5 @@ reel --parse answer.json           # the videos in a saved answer
 | `work.blood` | the worker threads |
 | `control.blood`, `settings.blood` | the command and the settings file |
 | `mac/web.m`, `mac/page.js` | YouTube's page: the login, the picture, no ads |
+| `mac/icon.swift` | the scene the icon is rendered from |
 | `mac/host.m` | HTTPS, the display's refresh signal and the window's frame |
