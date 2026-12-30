@@ -8,6 +8,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "image", source: .Blood }
         Dep { name: "toml", source: .Blood }
+        Dep { name: "motion", source: .Blood }
     ]
     ffi: Ffi {
         symbols: ["reel_*"]
@@ -17,5 +18,5 @@ Package {
             frameworks: ["AppKit", "QuartzCore", "WebKit"]
         }
     }
-    toolchain: "0.0.23"
+    toolchain: "0.0.28"
 }

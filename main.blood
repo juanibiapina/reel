@@ -147,7 +147,7 @@ fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     if s.stage.covering(s.now) {
         sh.window_with(.Cover, "reel full screen", ui.app.WindowSpec {
             kind: .OverlayHud {
-                size: ui.app.Size.new(s.stage.display.w, s.stage.display.h)
+                size: ui.Size.new(s.stage.display.w, s.stage.display.h)
                 origin: .Some(ui.app.Point.new(s.stage.display.x, s.stage.display_origin_y))
                 level: .ScreenSaver
             }
