@@ -57,6 +57,8 @@
     // Playing along on a piano: the video stops at `hold` by itself, and goes on once that is moved. To reel it
     // plays all the while, and only waits.
     hold: null, held: false, pace: 1,
+    // From `hush` on it is silent, so nobody hears the notes before playing them. `loud` is the volume to go back to.
+    hush: 0, loud: null,
     // Where a seek goes, until it is there. Until then the video still says the old time, and a pause would cancel it.
     goal: null, goal_at: 0,
     play(on) { reel.want = on; if (on && hushed) unhush(); if (reel.held) { if (!on) tick(); return; } const p = player(), v = video(); if (v) { if (on && p && p.playVideo && over(p, v)) p.playVideo(); else if (on) v.play(); else v.pause(); } },
@@ -157,7 +159,7 @@
     if (ad && isFinite(v.duration) && v.duration > 0) { skipped++; v.muted = true; v.currentTime = v.duration; document.querySelector('.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.ytp-ad-skip-button')?.click(); }
     // Signed out, YouTube asks about cookies, and plays nothing until it is answered.
     if (start.silent) { document.querySelector('ytd-consent-bump-v2-lightbox button[aria-label^="Reject"]')?.click(); }
-    else if (!ad && !hushed && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
+    else if (!ad && !hushed && reel.loud === null && p.setVolume && p.getVolume) { if (p.isMuted && p.isMuted()) p.unMute(); if (Math.round(p.getVolume()) !== reel.volume) p.setVolume(reel.volume); }
     if (isFinite(v.duration) && v.duration > 0 && v.duration - v.currentTime < 0.25) {
       if (!v.paused && v.readyState < 3) { short_at = short_at || performance.now(); if (performance.now() - short_at > 600) { short = true; v.pause(); } }
     } else { short = false; short_at = 0; }
@@ -177,13 +179,16 @@
   setInterval(tick, 250);
   // A note is a few hundredths of a second, so this looks more often than the rest.
   setInterval(() => {
-    if (reel.hold === null && !reel.held) return;
+    if (reel.hold === null && !reel.held && reel.loud === null) return;
     const v = video();
     if (!v || hushed) return;
     if (reel.goal !== null) {
       if ((v.seeking || Math.abs(v.currentTime - reel.goal) > 1) && performance.now() - reel.goal_at < 10000) return;
       reel.goal = null;
     }
+    if (reel.hold !== null && v.currentTime >= reel.hush) {
+      if (reel.loud === null) { reel.loud = v.volume; v.volume = 0; }
+    } else if (reel.loud !== null) { v.volume = reel.loud; reel.loud = null; }
     if (reel.hold !== null && v.currentTime >= reel.hold) {
       if (!v.paused) { reel.held = true; v.pause(); tick('held'); }
     } else if (reel.held) {

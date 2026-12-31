@@ -344,9 +344,9 @@ void reel_captions(uint64_t on) {
     }
 }
 
-// Stops the video at a time until the next call. Below 0 it doesn't stop.
-void reel_hold(double at) {
-    @autoreleasepool { tell_page(at < 0 ? @"__reel.hold=null" : [NSString stringWithFormat:@"__reel.hold=%.3f", at]); }
+// Stops the video at a time until the next call, and silences it from a little before. Below 0 it doesn't stop.
+void reel_hold(double at, double hush) {
+    @autoreleasepool { tell_page(at < 0 ? @"__reel.hold=null" : [NSString stringWithFormat:@"__reel.hold=%.3f;__reel.hush=%.3f", at, hush]); }
 }
 
 void reel_pace(double times) {

@@ -9,8 +9,8 @@ extern service Av {
     fn max_lines(lines: u64) = "reel_max_lines"
     fn captions(on: u64) = "reel_captions"
     fn seek(seconds: f64) = "reel_seek"
-    /// Where to stop until the piano is played, below 0 for nowhere, and how fast to go there.
-    fn hold(at: f64) = "reel_hold"
+    /// Where to stop until the piano is played, below 0 for nowhere, from where on to be silent, and how fast to go.
+    fn hold(at: f64, hush: f64) = "reel_hold"
     fn pace(times: f64) = "reel_pace"
     fn state(mut out: [f64]) = "reel_state"
     fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"

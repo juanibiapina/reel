@@ -14,9 +14,11 @@ struct Chord { at: f64, pitches: Vec<u64>, struck: Vec<bool> }
 
 /// How long before its time a key counts, in seconds of the video.
 const EARLY: f64 = 0.45
-/// The video goes on this long into a chord before it stops, so being a little late doesn't make it stutter. It
-/// also shows the keys lit, and on going on the notes aren't struck a second time.
+/// The video goes on this long into a chord before it stops, silently, so being a little late doesn't make it
+/// stutter. It also shows the keys lit, and on going on the notes aren't struck a second time.
 const LATE: f64 = 0.1
+/// How long before a chord the video goes silent. It takes the page some hundredths of a second.
+const HUSH: f64 = 0.04
 /// A seek takes a moment to show in what the page says.
 const SEEK_NS: u64 = 700_000_000
 
@@ -98,6 +100,9 @@ fn Practice.hold(p: Practice, now: f64) -> f64 {
     if p.at + 1 < p.chords.len() { stop = stop.min((p.chords[p.at + 1].at - 0.02).max(at + 0.02)) }
     if hold < 0.0 { stop } else { hold.min(stop) }
 }
+
+/// From where on the video is silent when it stops at `hold`: before the chord that is still to be played.
+fn Practice.hush(p: Practice, hold: f64) -> f64 { if p.at < p.chords.len() { hold.min(p.chords[p.at].at - HUSH) } else { hold } }
 
 /// A key goes down while the video is at `now`.
 fn Practice.strike(mut p: Practice, pitch: u64, now: f64) -> Touch {
@@ -245,7 +250,7 @@ fn App.follow_practice(mut s: App) needs { Av } {
         s.practice.seen = s.practice.time(now)
     }
     let hold = if on { s.practice.hold(s.practice.time(s.play.time)) } else { -1.0 }
-    if hold != s.practice.told_hold { s.practice.told_hold = hold; Av.hold(hold) }
+    if hold != s.practice.told_hold { s.practice.told_hold = hold; Av.hold(hold, s.practice.hush(hold)) }
     let pace = if on { s.practice.pace } else { 100 }
     if pace != s.practice.told_pace { s.practice.told_pace = pace; Av.pace(pace.to_f64() / 100.0) }
     let quiet = on && s.practice.quiet
@@ -381,7 +386,7 @@ fn practice_app() -> App needs { Av } {
 test "the video stops at a chord until all of it is struck, and then goes to the next" {
     provide { Av } {
         let s = practice_app()
-        assert s.practice.hold(10.0) == 11.0 + LATE
+        assert s.practice.hold(10.0) == 11.0 + LATE && s.practice.hush(11.0 + LATE) == 11.0 - HUSH
         s.play.time = 11.1
         s.touch(128 + 48)
         assert s.practice.hold(11.1) == 11.0 + LATE && s.practice.says(true) == "Play E4"
