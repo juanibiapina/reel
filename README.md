@@ -7,6 +7,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Details and comments, when you want them:** a panel beside the video, which moves over and keeps playing. Like, subscribe, save to a playlist, jump between chapters, read and write comments.
 - **Transcript:** what is said, beside the video, going along with it. Click a line to go there. Scroll away to read on, and *Back to now* returns.
 - **Related, as a scientist means it:** videos that dispute the one you watch, tested what it says, or see it from another field, each with its reason and opened where it matters. YouTube's recommendations have no part in it. [pi](https://pi.dev) looks for them when you ask, searching and reading transcripts through reel, while you keep watching, and reel keeps what it finds.
+- **Play along on a piano:** plug in a MIDI piano and press P on any piano video. It stops at each chord until you play it, and doesn't stop at all while you play in time. The notes come down to a keyboard under the picture, blue for the left hand and orange for the right. Practice one hand, slow it down, or repeat a part. reel hears the notes in the video's sound, and in a tutorial with falling notes it also reads them and the hands off the picture. It starts after about ten seconds the first time, and at once from then on.
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
 - **Account:** reel is for one signed in person. You sign in once, on Google's own page, and the player, the lists and the comments all use that login. It stays in reel's own WebKit store, apart from your browsers. When Google wants a new sign in, the lists show a button for it. `reel signout` forgets it.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
@@ -23,6 +24,9 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 | F, or a double click | full screen, and back |
 | I | the panel beside the video, and away again |
 | ← → | back or on by `skip` seconds |
+| P | play along on a piano, and stop that |
+| ← →, playing along | back a chord, or past one that won't come right |
+| R, M, playing along | repeat from here, then up to here, then no more; the video's sound off and on |
 | Esc | leave full screen, then the video, which plays on, then the page |
 | ⌘1 to ⌘5 | New, For You and the library, in the order of the side |
 | ⌘6 to ⌘9 | the first four pinned playlists |
@@ -79,6 +83,7 @@ reel --notes e4TFD2PfVPw           # the notes the piano in a video plays
 | `perspectives.md`, `perspectives.ts` | what pi is asked, and the only two tools it gets |
 | `notes.blood` | the notes a piano video plays, by their sound |
 | `sight.blood` | the notes a tutorial shows, by its picture |
+| `practice.blood` | playing along: where the video stops, and the keyboard |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
 | `youtube.blood` | the lists: YouTube's TV API |

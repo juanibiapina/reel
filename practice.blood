@@ -1,0 +1,534 @@
+/// Playing along on a real piano. The video stops at each chord until its keys are struck, and somebody who plays
+/// in time never notices. Under the picture are the notes on their way down to a keyboard as long as the real one.
+namespace reel
+
+@derive(Copy, Eq, Show)
+enum Hands { Both, Left, Right }
+
+@derive(Copy, Eq, Show)
+enum Touch { Up, Right, Wrong, Free }
+
+/// The keys to strike at one time.
+@derive(Eq, Show)
+struct Chord { at: f64, pitches: Vec<u64>, struck: Vec<bool> }
+
+/// How long before its time a key counts, in seconds of the video.
+const EARLY: f64 = 0.45
+/// The video goes on this long into a chord before it stops, so being a little late doesn't make it stutter. It
+/// also shows the keys lit, and on going on the notes aren't struck a second time.
+const LATE: f64 = 0.1
+/// A seek takes a moment to show in what the page says.
+const SEEK_NS: u64 = 700_000_000
+
+struct Practice {
+    on: bool = false
+    /// How much of the keyboard is in view, from 0 to 1.
+    slide: ui.motion.Track = ui.motion.Track.rest(0.0)
+    sheet: Sheet = Sheet {}
+    /// Why there are no notes.
+    trouble: str = ""
+    /// What the chosen hands play, and the first of it that isn't struck yet.
+    chords: Vec<Chord> = []
+    at: u64 = 0
+    keys: Vec<Touch> = Vec.filled(128, Touch.Up)
+    /// The piano plugged in, and when that was last looked at.
+    piano: str = ""
+    piano_ns: u64 = 0
+    hands: Hands = .Both
+    /// In hundredths of the video's own speed.
+    pace: u64 = 100
+    quiet: bool = false
+    /// The part to play over and over. Without an end it is still being chosen.
+    from: Option<f64> = .None
+    to: Option<f64> = .None
+    /// Where the last seek went and when, and where the video was last seen.
+    placed: f64 = 0.0
+    placed_ns: u64 = 0
+    seen: f64 = 0.0
+    /// What the page was last told.
+    told_hold: f64 = -1.0
+    told_pace: u64 = 100
+    told_quiet: bool = false
+}
+
+fn Hands.play(h: Hands, n: Note) -> bool { match h { .Both => true, .Left => n.left, .Right => !n.left } }
+
+/// Puts the notes of the chosen hands into chords. What was struck of the one waited for stays struck.
+fn Practice.arrange(mut p: Practice, now: f64) {
+    let before = p.chords.get_cloned(p.at)
+    let own: Vec<Note> = []
+    for n in p.sheet.notes { if p.hands.play(n) { own.push(n) } }
+    let starts = chords(own)
+    p.chords.clear()
+    for c in 0..starts.len() - 1 {
+        let pitches: Vec<u64> = []
+        for i in starts[c]..starts[c + 1] { if !pitches.contains(own[i].pitch) { pitches.push(own[i].pitch) } }
+        let struck: Vec<bool> = [false for _ in pitches]
+        p.chords.push(Chord { at: own[starts[c]].at, pitches, struck })
+    }
+    p.place(if before is .Some(b) { b.at.min(now) } else { now })
+    if before is .Some(b) && p.at < p.chords.len() && (p.chords[p.at].at - b.at).abs() < CHORD {
+        for i in 0..b.pitches.len() { for j in 0..p.chords[p.at].pitches.len() { if b.struck[i] && b.pitches[i] == p.chords[p.at].pitches[j] { p.chords[p.at].struck[j] = true } } }
+        p.advance()
+    }
+}
+
+/// The next chord to wait for is the first from here on.
+fn Practice.place(mut p: Practice, t: f64) {
+    p.at = 0
+    while p.at < p.chords.len() && p.chords[p.at].at < t - 0.05 { p.at += 1 }
+    for i in p.at..p.chords.len() { for j in 0..p.chords[i].struck.len() { p.chords[i].struck[j] = false } }
+}
+
+fn Practice.advance(mut p: Practice) { while p.at < p.chords.len() && !p.chords[p.at].struck.contains(false) { p.at += 1 } }
+
+/// Where the video has to stop, or below 0 for nowhere. It never gets ahead of what is known.
+fn Practice.hold(p: Practice, now: f64) -> f64 {
+    if !p.trouble.is_empty() { return -1.0 }
+    if p.sheet.known.is_empty() { return 0.0 }
+    let part = (now.max(0.0) / PART).to_u64()
+    let end = part
+    while end < p.sheet.known.len() && p.sheet.known[end] { end += 1 }
+    if end == part && part < p.sheet.known.len() { return 0.0 }
+    let hold = if end < p.sheet.known.len() { end.to_f64() * PART - 0.05 } else { -1.0 }
+    if p.at >= p.chords.len() { return hold }
+    let at = p.chords[p.at].at
+    let stop = at + LATE
+    // Fast notes come sooner than that, and stopping past one would skip its bar.
+    if p.at + 1 < p.chords.len() { stop = stop.min((p.chords[p.at + 1].at - 0.02).max(at + 0.02)) }
+    if hold < 0.0 { stop } else { hold.min(stop) }
+}
+
+/// A key goes down while the video is at `now`.
+fn Practice.strike(mut p: Practice, pitch: u64, now: f64) -> Touch {
+    for i in p.at..p.chords.len() {
+        if p.chords[i].at > now + EARLY { break }
+        for j in 0..p.chords[i].pitches.len() {
+            if p.chords[i].pitches[j] != pitch || p.chords[i].struck[j] { continue }
+            p.chords[i].struck[j] = true
+            p.advance()
+            return .Right
+        }
+    }
+    // The other hand's notes, and one struck again while it sounds, are no mistakes.
+    for n in p.sheet.notes { if n.pitch == pitch && n.at <= now + EARLY && n.end >= now - EARLY { return .Free } }
+    .Wrong
+}
+
+fn Practice.whole(p: Practice) -> bool { !p.sheet.known.is_empty() && !p.sheet.known.contains(false) }
+
+/// What to do now, in words.
+fn Practice.says(p: Practice, held: bool) -> str {
+    if !p.trouble.is_empty() { return p.trouble.clone() }
+    if p.sheet.known.is_empty() || (held && p.at >= p.chords.len()) { return "Listening to the piano…" }
+    if p.at >= p.chords.len() { return "Nothing more to play" }
+    let names: Vec<str> = []
+    for j in 0..p.chords[p.at].pitches.len() { if !p.chords[p.at].struck[j] { names.push(note_name(p.chords[p.at].pitches[j])) } }
+    "${if held { "Play" } else { "Next" }} ${std.text.join(names, "  ")}"
+}
+
+/// Which piano, and how far the listening is.
+fn Practice.about(p: Practice) -> str {
+    let piano = if p.piano.is_empty() { "Plug in a MIDI piano" } else { p.piano.clone() }
+    if p.whole() || p.sheet.known.is_empty() || !p.trouble.is_empty() { return piano }
+    let n: u64 = 0
+    for x in p.sheet.known { if x { n += 1 } }
+    "${piano} · heard ${n * 100 / p.sheet.known.len()}%"
+}
+
+/// Whether the video waits for the piano. Not while it is a bar under the pages, and in a narrow window the
+/// panel has the keyboard's place.
+fn App.practicing(s: App) -> bool { s.practice.on && s.watching() && !s.play.over && !(s.beside.open && s.size.w < WIDE) }
+
+/// For another video: how somebody likes to practice stays.
+fn App.fresh_practice(s: App, on: bool) -> Practice {
+    let p = s.practice
+    Practice {
+        on, hands: p.hands, pace: p.pace, quiet: p.quiet, piano: p.piano.clone()
+        slide: ui.motion.Track.rest(if on { 1.0 } else { 0.0 })
+        told_hold: p.told_hold, told_pace: p.told_pace, told_quiet: p.told_quiet
+    }
+}
+
+/// Asks for the notes of the open video, those from `from` on first.
+fn App.find_notes(mut s: App, from: f64) needs { Av } {
+    let .Some(video) = s.video.clone() else { return }
+    Av.midi_open()
+    s.practice.trouble = ""
+    s.songs.push(Song { video: video.id.clone(), from })
+}
+
+fn App.set_practice(mut s: App, on: bool) needs { Av } {
+    let .Some(video) = s.video.clone() else { return }
+    if s.practice.on == on { return }
+    s.marks.play_along(video.id, on)
+    s.marked = true
+    let slide = s.practice.slide
+    slide.retarget(if on { 1.0 } else { 0.0 }, .Spring(settling(420)), s.now, 0.0005)
+    s.practice = s.fresh_practice(on)
+    s.practice.slide = slide
+    if on {
+        if s.size.w < WIDE { s.show_panel(false) }
+        s.find_notes(s.play.time)
+    } else { s.songs.push(Song { video: "", from: 0.0 }) }
+}
+
+fn App.hear_sheet(mut s: App, video: str, sheet: Sheet) {
+    if !s.on_screen(video) || !s.practice.on { return }
+    s.practice.sheet = sheet.clone()
+    s.practice.arrange(s.practice.time(s.play.time))
+}
+
+/// Where the video is, or is about to be.
+fn Practice.time(p: Practice, shown: f64) -> f64 { if std.perf.now_ns() - p.placed_ns < SEEK_NS { p.placed } else { shown } }
+
+fn App.place_practice(mut s: App, t: f64) {
+    s.practice.placed = t
+    s.practice.placed_ns = std.perf.now_ns()
+    s.practice.seen = t
+    s.practice.place(t)
+}
+
+/// `moved` is the pitch, and 128 more when the key went down.
+fn App.touch(mut s: App, moved: u64) {
+    let pitch = moved % 128
+    if moved < 128 { s.practice.keys[pitch] = .Up; return }
+    s.practice.keys[pitch] = if s.practicing() { s.practice.strike(pitch, s.practice.time(s.play.time)) } else { .Free }
+}
+
+/// To the chord before the one waited for, or past it.
+fn App.step_practice(mut s: App, on: bool) needs { Av } {
+    let p = s.practice.at
+    if on {
+        if p >= s.practice.chords.len() { return }
+        for j in 0..s.practice.chords[p].struck.len() { s.practice.chords[p].struck[j] = true }
+        s.practice.advance()
+        return
+    }
+    if p == 0 || s.practice.chords.is_empty() { s.go_to(0.0); return }
+    // A little before it, to see it come. The chords in between have been played.
+    s.go_to(s.practice.chords[p - 1].at - 0.5)
+    s.practice.at = p - 1
+}
+
+/// The first time it starts the part to repeat, then ends it, then takes it away.
+fn App.choose_repeat(mut s: App) needs { Av } {
+    let now = s.practice.time(s.play.time)
+    let .Some(from) = s.practice.from else {
+        let at = if s.practice.at < s.practice.chords.len() { s.practice.chords[s.practice.at].at.min(now) } else { now }
+        s.practice.from = .Some((at - 0.5).max(0.0))
+        return
+    }
+    if s.practice.to.is_some() || now < from + 1.0 { s.practice.from = .None; s.practice.to = .None; return }
+    s.practice.to = .Some(now)
+}
+
+/// Keeps the page's stop, speed and sound as the practice wants them.
+fn App.follow_practice(mut s: App) needs { Av } {
+    let on = s.practicing()
+    if s.practice.on && std.perf.now_ns() - s.practice.piano_ns > 1_000_000_000 {
+        s.practice.piano_ns = std.perf.now_ns()
+        let raw: [u8; 256] = [0u8; 256]
+        let n = Av.midi_name(mut raw)
+        let piano = std.text.from_utf8_slice(raw[0..std.num.min(n, 256)]) catch { std.Malformed { .. } => "" }
+        // Pulled out, it can't say that its keys went up.
+        if piano != s.practice.piano { s.practice.keys = Vec.filled(128, Touch.Up) }
+        s.practice.piano = piano
+    }
+    // Before that the page isn't there to be told.
+    if !s.play.seen { return }
+    if on && std.perf.now_ns() - s.practice.placed_ns >= SEEK_NS {
+        let now = s.play.time
+        if s.practice.from is .Some(from) && s.practice.to is .Some(to) && now >= to { s.go_to(from) }
+        // The media keys seek without asking reel.
+        else if now < s.practice.seen - 1.0 || (s.practice.told_hold >= 0.0 && now > s.practice.told_hold + 1.0) { s.practice.place(now) }
+        s.practice.seen = s.practice.time(now)
+    }
+    let hold = if on { s.practice.hold(s.practice.time(s.play.time)) } else { -1.0 }
+    if hold != s.practice.told_hold { s.practice.told_hold = hold; Av.hold(hold) }
+    let pace = if on { s.practice.pace } else { 100 }
+    if pace != s.practice.told_pace { s.practice.told_pace = pace; Av.pace(pace.to_f64() / 100.0) }
+    let quiet = on && s.practice.quiet
+    if quiet != s.practice.told_quiet { s.practice.told_quiet = quiet; Av.volume(if quiet { 0 } else { s.volume }) }
+}
+
+const CONTROLS: f32 = 40.0
+/// How many seconds of notes are on their way down.
+const AHEAD: f64 = 3.0
+const WHITE_KEYS: f32 = 52.0
+
+fn keys_height(room: Rect) -> f32 { (room.w / WHITE_KEYS * 4.6).max(40.0).min(room.h * 0.17) }
+fn lane_height(room: Rect) -> f32 { (room.h * 0.17).max(60.0).min(240.0) }
+
+/// How tall it all is under a picture in this room.
+fn practice_height(room: Rect) -> f32 { CONTROLS + lane_height(room) + keys_height(room) }
+
+/// How much of the window it takes now. At the end of the video it makes way.
+fn App.practice_room(s: App) -> f32 {
+    let t = s.practice.slide.sample(s.now).x * (1.0 - s.part.sample(s.now).x)
+    if t <= 0.0 || !s.watching() || (s.beside.open && s.size.w < WIDE) { return 0.0 }
+    practice_height(Rect { w: s.size.w, h: s.size.h }) * t
+}
+
+/// The middle of a key on a keyboard `w` wide that starts at the lowest A.
+fn key_middle(pitch: u64, w: f32) -> f32 { ((pitch / 12).to_f32() * 7.0 + MIDDLES[pitch % 12].to_f32() - 12.0) * w / WHITE_KEYS }
+
+const LEFT_COLOR: u32 = 0x5aa2ff
+const RIGHT_COLOR: u32 = 0xffb02e
+
+fn hand_color(left: bool, alpha: f32) -> ui.Color { ui.Color.from_rgb(if left { LEFT_COLOR } else { RIGHT_COLOR }, alpha) }
+
+/// The controls, the notes on their way and the keyboard, in `r`.
+fn practice_view(mut v: ui.View<Msg>, s: App, r: Rect) {
+    let p = s.practice
+    let room = Rect { w: r.w, h: r.h }
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0e0e10, 1.0)), clip_children: true })
+    let shut = v.style(ui.Style { clip_children: true })
+    let keys = ((r.h - CONTROLS) * 0.5).min(r.w / WHITE_KEYS * 4.6)
+    let lane = r.h - CONTROLS - keys
+    v.stack("practice", at(r)) { mut v =>
+        v.col("all", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: ground }) { mut v =>
+            practice_controls(mut v, s, r.w)
+            v.stack("lane", ui.Box { h: .Fixed(lane), style: shut }) { mut v => paint_lane(mut v, p, p.time(s.play.time), r.w, lane) }
+            v.stack("keys", ui.Box { h: .Fixed(keys), style: shut }) { mut v => paint_keys(mut v, p, p.time(s.play.time), r.w, keys) }
+        }
+    }
+}
+
+fn practice_controls(mut v: ui.View<Msg>, s: App, w: f32) {
+    let p = s.practice
+    v.row("controls", ui.Box { h: .Fixed(CONTROLS), align: .Center, gap: 16.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+        v.row("now", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            let room = (w - 500.0).max(60.0)
+            let says = fitted(mut v, p.says(s.play.held), 13.0, ui.FACE_SEMIBOLD, room)
+            let taken = v.measure_text(says, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
+            v.text_box("says", says, .Hug, .Hug, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, 0.95))
+            if !p.trouble.is_empty() { word_button(mut v, "again", "Try again", .FindNotes) }
+            else if room - taken > 90.0 { v.text_box("about", fitted(mut v, p.about(), 12.0, ui.FACE_REGULAR, room - taken - 12.0), .Hug, .Hug, text_style(mut v, 12.0, ui.FACE_REGULAR, 0.6)) }
+        }
+        small_button(mut v, "left", "Only the left hand", "", "Left", p.hands is .Left, .Play(.Left))
+        small_button(mut v, "both", "Both hands", "", "Both", p.hands is .Both, .Play(.Both))
+        small_button(mut v, "right", "Only the right hand", "", "Right", p.hands is .Right, .Play(.Right))
+        for pace in [50u64, 75, 100] { small_button(mut v, "pace ${pace}", "${pace}% of the speed", "", "${pace}%", p.pace == pace, .Pace(pace)) }
+        let part = if p.from is .Some(from) { if p.to is .Some(to) { "${clock(from)}–${clock(to)}" } else { "${clock(from)} to here" } } else { "Repeat" }
+        small_button(mut v, "repeat", if p.from.is_none() { "Repeat from here" } else if p.to.is_none() { "Repeat up to here" } else { "Stop repeating" }, "repeat", part, p.from.is_some(), .Repeat)
+        small_button(mut v, "sound", if p.quiet { "Sound of the video" } else { "Silence the video" }, if p.quiet { "speaker.slash" } else { "speaker.wave.2" }, "", !p.quiet, .Quiet)
+    }
+}
+
+fn paint_lane(mut v: ui.View<Msg>, p: Practice, now: f64, w: f32, h: f32) {
+    let one = w / WHITE_KEYS
+    // A line at every C, to find the octave by.
+    for i in 0..8u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((2.0 + i.to_f32() * 7.0) * one, 0.0, 1.0, h), fill: ink(0.07) }) }
+    // The dark keys' notes lie over the light ones'.
+    for dark in [false, true] {
+        for n in p.sheet.notes {
+            if n.at > now + AHEAD || n.end < now || is_black(n.pitch) != dark { continue }
+            let bottom = h * (1.0 - ((n.at - now) / AHEAD).to_f32())
+            let tall = (h * ((n.end - n.at) / AHEAD).to_f32() - 2.0).max(5.0)
+            let wide = one * (if dark { 0.62 } else { 0.88 })
+            let color = hand_color(n.left, if p.hands.play(n) { if dark { 0.8 } else { 1.0 } } else { 0.22 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(key_middle(n.pitch, w) - wide / 2.0, bottom - tall, wide, tall), fill: color, radius: (wide * 0.25).min(4.0) })
+        }
+    }
+}
+
+fn paint_keys(mut v: ui.View<Msg>, p: Practice, now: f64, w: f32, h: f32) {
+    let one = w / WHITE_KEYS
+    let waited: Vec<u64> = []
+    if p.at < p.chords.len() && p.chords[p.at].at < now + EARLY { for j in 0..p.chords[p.at].pitches.len() { if !p.chords[p.at].struck[j] { waited.push(p.chords[p.at].pitches[j]) } } }
+    let small = ui.Font { align: .Center, ..ui.Font.sized((one * 0.5).max(7.0).min(12.0), ui.FACE_SEMIBOLD) }
+    for dark in [false, true] {
+        for pitch in LOWEST..LOWEST + KEYS {
+            if is_black(pitch) != dark { continue }
+            let wide = if dark { one * 0.6 } else { one - 1.0 }
+            let tall = if dark { h * 0.63 } else { h }
+            let x = key_middle(pitch, w) - wide / 2.0
+            let wants = waited.contains(pitch)
+            let left = false
+            if wants { for n in p.sheet.notes { if n.pitch == pitch && (n.at - p.chords[p.at].at).abs() < CHORD { left = n.left } } }
+            let color = match p.keys[pitch] {
+                .Right => ui.Color.from_rgb(0x43d17a, 1.0)
+                .Wrong => ui.Color.from_rgb(0xff5a52, 1.0)
+                .Free => ui.Color.from_rgb(if dark { 0x6b6b74 } else { 0xb4b4bd }, 1.0)
+                .Up => if wants { hand_color(left, 1.0) } else { ui.Color.from_rgb(if dark { 0x1a1a1d } else { 0xe8e8ec }, 1.0) }
+            }
+            // The upper corners are out of sight, as a keyboard's are.
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, -4.0, wide, tall + 4.0), fill: color, radius: (one * 0.14).min(4.0) })
+        }
+    }
+    for pitch in LOWEST..LOWEST + KEYS {
+        let wants = waited.contains(pitch)
+        if one < 10.0 || (!wants && pitch % 12 != 0) { continue }
+        let y = if is_black(pitch) { h * 0.63 - small.size_pt - 6.0 } else { h - small.size_pt - 6.0 }
+        let says = if wants { NAMES[pitch % 12] } else { note_name(pitch) }
+        let _ = v.paint_text(says, ui.PaintText { at: ui.Rect.new(key_middle(pitch, w) - one, y, one * 2.0, small.size_pt + 4.0), color: ui.Color.from_rgb(0x000000, if wants { 0.85 } else { 0.4 }), font: small })
+    }
+}
+
+/// Two hands over four seconds: a chord, a step up in the right hand, and a chord again.
+fn practice_app() -> App needs { Av } {
+    let s = open_app()
+    s.play.time = 10.0
+    s.practice.on = true
+    s.practice.slide = ui.motion.Track.rest(1.0)
+    let notes: Vec<Note> = []
+    for (at, pitch, left) in [(11.0f64, 48u64, true), (11.01, 64, false), (12.0, 66, false), (13.0, 50, true), (13.0, 67, false)] { notes.push(Note { at, end: at + 0.8, pitch, left }) }
+    s.hear_sheet("dQw4w9WgXcQ", Sheet { notes, known: Vec.filled(120, true) })
+    s
+}
+
+test "the video stops at a chord until all of it is struck, and then goes to the next" {
+    provide { Av } {
+        let s = practice_app()
+        assert s.practice.hold(10.0) == 11.0 + LATE
+        s.play.time = 11.1
+        s.touch(128 + 48)
+        assert s.practice.hold(11.1) == 11.0 + LATE && s.practice.says(true) == "Play E4"
+        s.touch(128 + 65)
+        assert s.practice.keys[65] is .Wrong && s.practice.hold(11.1) == 11.0 + LATE
+        s.touch(128 + 64)
+        assert s.practice.keys[64] is .Right && s.practice.hold(11.1) == 12.0 + LATE
+        s.touch(64)
+        assert s.practice.keys[64] is .Up
+        // Playing on in time the video never gets to a stop.
+        s.play.time = 11.7
+        s.touch(128 + 66)
+        assert s.practice.hold(11.7) == 13.0 + LATE
+        // Too early for that one.
+        s.touch(128 + 67)
+        assert s.practice.keys[67] is .Wrong && s.practice.hold(11.7) == 13.0 + LATE
+    }
+}
+
+test "without the piano the video goes on from where it was held" {
+    provide { Av } {
+        let s = practice_app()
+        s.practice.pace = 50
+        s.follow_practice()
+        assert s.practice.told_hold == 11.0 + LATE && s.practice.told_pace == 50
+        let _ = told(mut s, .Piano(false))
+        s.follow_practice()
+        assert s.practice.told_hold < 0.0 && s.practice.told_pace == 100
+    }
+}
+
+test "with one hand chosen the other's notes are neither waited for nor wrong" {
+    provide { Av } {
+        let s = practice_app()
+        let _ = told(mut s, .Play(.Left))
+        s.play.time = 11.1
+        s.touch(128 + 64)
+        assert s.practice.keys[64] is .Free
+        s.touch(128 + 48)
+        assert s.practice.hold(11.1) == 13.0 + LATE
+        // Back to both, the right hand's next note is waited for again.
+        s.play.time = 11.5
+        let _ = told(mut s, .Play(.Both))
+        assert s.practice.hold(11.5) == 12.0 + LATE
+    }
+}
+
+test "the video waits where the notes aren't known yet, and what was struck stays when more come" {
+    provide { Av } {
+        let s = practice_app()
+        let sheet = s.practice.sheet.clone()
+        s.practice.sheet = Sheet {}
+        assert s.practice.hold(10.0) == 0.0
+        sheet.known = [false, false, true, true, false]
+        s.hear_sheet("dQw4w9WgXcQ", sheet)
+        s.play.time = 11.1
+        s.touch(128 + 48)
+        sheet.known = Vec.filled(5, true)
+        s.hear_sheet("dQw4w9WgXcQ", sheet)
+        s.touch(128 + 64)
+        assert s.practice.hold(11.1) == 12.0 + LATE
+        sheet.known = [false, false, true, false, false]
+        s.practice.sheet = sheet.clone()
+        s.practice.at = s.practice.chords.len()
+        assert s.practice.hold(14.0) == 14.95 && s.practice.hold(16.0) == 0.0
+        // Nothing to hear is no reason to stand still.
+        s.practice.trouble = "No piano."
+        assert s.practice.hold(16.0) < 0.0
+    }
+}
+
+test "the arrows go chord by chord, and a seek waits for what comes after it" {
+    provide { Av } {
+        let s = practice_app()
+        after(mut s, 500.0, 200.0, .Right)
+        assert s.practice.at == 1 && s.play.time == 10.0
+        after(mut s, 500.0, 200.0, .Right)
+        after(mut s, 500.0, 200.0, .Left)
+        assert s.practice.at == 1 && s.play.time == 11.5
+        after(mut s, 500.0, 200.0, .Left)
+        assert s.practice.at == 0 && s.play.time == 10.5
+        let _ = told(mut s, .GoTo(12.5))
+        assert s.practice.at == 2
+    }
+}
+
+test "a part is repeated from its start until it is taken away" {
+    provide { Av } {
+        let s = practice_app()
+        s.play.time = 11.1
+        let _ = told(mut s, .Repeat)
+        s.practice.at = 3
+        s.play.time = 13.5
+        let _ = told(mut s, .Repeat)
+        assert s.practice.from == .Some(10.5) && s.practice.to == .Some(13.5)
+        s.follow_practice()
+        assert s.play.time == 10.5 && s.practice.at == 0
+        let _ = told(mut s, .Repeat)
+        assert s.practice.from.is_none() && s.practice.to.is_none()
+    }
+}
+
+test "the keyboard has its place under the picture, and only while watching" {
+    provide { Av } {
+        let s = practice_app()
+        for size in [Rect { w: 1120.0, h: 700.0 }, Rect { w: 2048.0, h: 1122.0 }, Rect { w: 620.0, h: 700.0 }] {
+            s.size = size
+            let r = picture_rect(s)
+            assert r.y + r.h <= size.h - BAR - s.practice_room() + 0.5 && r.h > 150.0
+        }
+        let _ = told(mut s, .Back)
+        assert !s.practicing() && s.practice_room() == 0.0 && s.practice.on
+        let _ = told(mut s, .Watch)
+        let _ = told(mut s, .Piano(false))
+        assert !s.practice.on && !s.marks.plays_along("dQw4w9WgXcQ")
+    }
+}
+
+test "in full screen the picture leaves room for the keyboard, and its controls work" {
+    provide { Av } {
+        let s = practice_app()
+        let display = Rect { w: 1440.0, h: 900.0 }
+        s.stage = Stage { full: true, grow: ui.motion.Track.rest(1.0), window: display, display }
+        let r = s.stage.picture(picture_rect(s), s.play.aspect, 1.0, s.cover_room())
+        assert s.cover_room() > 200.0 && r.y + r.h <= 900.0 - s.cover_room() + 0.5
+        let w = ui.Scene.open<Msg>(1024, display.w, display.h)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Cover, s, mut v) })
+        let .Some(left) = w.rect_of(ui.key("root").child("practice").child("all").child("controls").child("left")) else { assert false; return }
+        for ev in [ui.Input.Down { x: left.x + 5.0, y: left.y + 12.0 }, ui.Input.Up { x: left.x + 5.0, y: left.y + 12.0 }] {
+            w.input_with(mut s, ev, { s, mut v => draw(.Cover, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        }
+        assert s.practice.hands is .Left && !s.tap_waits
+    }
+}
+
+test "a video practiced once comes back with the piano, and another one without" {
+    provide { Av } {
+        let s = open_app()
+        let _ = told(mut s, .Piano(true))
+        assert s.practice.on && s.songs == [Song { video: "dQw4w9WgXcQ", from: 50.0 }]
+        let _ = told(mut s, .Open(Video { id: "e4TFD2PfVPw" }))
+        assert !s.practice.on
+        let _ = told(mut s, .Open(Video { id: "dQw4w9WgXcQ" }))
+        assert s.practice.on
+        // Notes of the one before come too late.
+        s.hear_sheet("e4TFD2PfVPw", Sheet { known: [true] })
+        assert s.practice.sheet.known.is_empty()
+    }
+}

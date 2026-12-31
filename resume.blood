@@ -13,7 +13,22 @@ struct Dismissed { channel: str, video: str }
 
 /// Oldest first.
 @derive(std.Json)
-struct Marks { marks: Vec<Mark> = [], dismissed: Vec<Dismissed> = [], pinned: Vec<Place> = [] }
+struct Marks {
+    marks: Vec<Mark> = []
+    dismissed: Vec<Dismissed> = []
+    pinned: Vec<Place> = []
+    /// The videos to play along with on a piano.
+    pianos: Vec<str> = []
+}
+
+fn Marks.plays_along(m: Marks, video: str) -> bool { m.pianos.contains(video) }
+
+fn Marks.play_along(mut m: Marks, video: str, on: bool) {
+    let kept: Vec<str> = []
+    for x in m.pianos { if x != video { kept.push(x.clone()) } }
+    if on { kept.push(video.clone()) }
+    m.pianos = kept
+}
 
 fn Marks.is_pinned(m: Marks, id: str) -> bool {
     for x in m.pinned { if x.id == id { return true } }

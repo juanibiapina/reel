@@ -50,10 +50,11 @@ fn Stage.measure(mut s: Stage) needs { Av } {
     s.display_origin_y = g[5].to_f32()
 }
 
-/// The picture on the covered display, `t` of the way from its place `home` in the window.
-fn Stage.picture(s: Stage, home: Rect, aspect: f32, t: f32) -> Rect {
+/// The picture on the covered display, `t` of the way from its place `home` in the window. `under` is what is left
+/// free below it.
+fn Stage.picture(s: Stage, home: Rect, aspect: f32, t: f32, under: f32 = 0.0) -> Rect {
     let from = Rect { x: s.window.x + home.x, y: s.window.y + home.y, w: home.w, h: home.h }
-    from.mix(Rect { w: s.display.w, h: s.display.h }.fit(aspect), t)
+    from.mix(Rect { w: s.display.w, h: (s.display.h - under).max(1.0) }.fit(aspect), t)
 }
 
 test "the picture leaves from its place in the window and lands centered on the display" {

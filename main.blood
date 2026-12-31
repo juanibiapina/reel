@@ -19,6 +19,8 @@ enum Msg {
     // The panel beside the video
     Panel, Tab(Tab), Rate(Rating), CopyLink, Follow(str), Shelves, SaveTo(str)
     ScrollTranscript(f32), FollowTranscript
+    // The piano: on or off, the hands to play, the speed, a part to repeat, the video's sound, and a chord on or back
+    Piano(bool), Play(Hands), Pace(u64), Repeat, Quiet, FindNotes, StepChord(bool)
     /// Finds other views on the open video.
     Look, OpenAt(Video, f64)
     Newest(bool), MoreComments, LikeComment(str), Unfold(str), Draft(str), Post, LeaveField
@@ -95,6 +97,7 @@ struct App {
     refusal: str = ""
     stage: Stage = Stage {}
     beside: Beside = Beside {}
+    practice: Practice = Practice {}
     /// How far everything is in its place around a video that is over, from 0 to 1, and whether it should be.
     part: ui.motion.Track = ui.motion.Track.rest(0.0)
     parted: bool = false
@@ -113,6 +116,7 @@ struct App {
     keep_found: bool = false
     // Sent to the workers after each turn
     asks: Vec<Ask> = []
+    songs: Vec<Song> = []
     jobs: Vec<Job> = []
     /// For workers of their own, so checking the channels never holds up a page.
     quiet: Vec<Job> = []
@@ -135,7 +139,8 @@ fn draw(win: Win, s: App, mut v: ui.View<Msg>) {
             let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, t)) })
             v.stack("root", ui.Box { h: .Fill, style: shade }) { mut v =>
                 v.on_click(.Tap)
-                picture(mut v, s, s.stage.picture(picture_rect(s), s.play.aspect, t))
+                picture(mut v, s, s.stage.picture(picture_rect(s), s.play.aspect, t, s.cover_room()))
+                if s.cover_room() > 0.0 { practice_view(mut v, s, Rect { y: s.stage.display.h - s.cover_room() * t, w: s.stage.display.w, h: s.cover_room() }) }
             }
         }
     }
@@ -202,6 +207,9 @@ fn App.mark(mut s: App) {
     }
 }
 
+/// What the keyboard takes of the display in full screen.
+fn App.cover_room(s: App) -> f32 { if s.practicing() { practice_height(s.stage.display) } else { 0.0 } }
+
 /// Whether the open video has the window, and not just the player bar.
 fn App.watching(s: App) -> bool { s.video.is_some() && !s.aside }
 
@@ -238,6 +246,11 @@ fn App.open_video(mut s: App, video: Video, at: f64, playing: bool) needs { Av }
     s.play = Playback { playing, asked_ns: std.perf.now_ns() }
     s.watched.insert(video.id.clone(), std.num.max(s.progress(video), 1))
     s.video = .Some(video.clone())
+    s.practice = s.fresh_practice(s.marks.plays_along(video.id))
+    // The page starts anew, and knows of no stop or speed.
+    s.practice.told_hold = -1.0
+    s.practice.told_pace = 100
+    if s.practice.on { s.find_notes(at) }
     s.arrange()
 }
 
@@ -249,12 +262,15 @@ fn App.close_video(mut s: App) needs { Av } {
     s.refusal = ""
     s.play = Playback {}
     s.beside = Beside {}
+    if s.practice.on { s.songs.push(Song { video: "", from: 0.0 }) }
+    s.practice = s.fresh_practice(false)
 }
 
 fn App.go_to(mut s: App, t: f64) needs { Av } {
     let to = t.max(0.0)
     Av.seek(to)
     s.play.time = to
+    s.place_practice(to)
     s.beside.said.following = true
     s.mark()
 }
@@ -269,6 +285,7 @@ fn App.flip(mut s: App) needs { Av } { s.stage.toggle(s.now, s.settings.full_ope
 
 fn App.apply(mut s: App, move settings: Settings) needs { Av } {
     s.volume = settings.volume
+    s.practice.told_quiet = false
     Av.volume(s.volume)
     Av.captions(if settings.captions { 1 } else { 0 })
     s.trouble = if settings.problems.is_empty() { "" } else { "settings.toml: ${std.text.join(settings.problems, "; ")}" }
@@ -306,6 +323,13 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .ScrollTranscript(by) => s.scroll_transcript(by)
         .FollowTranscript => s.beside.said.following = true
         .Look => s.look()
+        .Piano(on) => { if on { s.aside = false }; s.set_practice(on) }
+        .Play(hands) => { s.practice.hands = hands; s.practice.arrange(s.practice.time(s.play.time)) }
+        .Pace(pace) => s.practice.pace = pace
+        .Repeat => s.choose_repeat()
+        .Quiet => s.practice.quiet = !s.practice.quiet
+        .FindNotes => s.find_notes(s.play.time)
+        .StepChord(on) => s.step_practice(on)
         .Rate(to) => s.rate(to)
         .CopyLink => if s.video is .Some(video) { Av.copy("https://youtu.be/${video.id}"); s.beside.note = "Link copied." }
         .Follow(url) => match video_id(url) { .Some(id) if url.contains("youtu") => cmds.send(.Open(Video { id })), _ => Av.browser(url) }
@@ -394,7 +418,7 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .SeekTo(part) => { if s.peek.is_some() { s.peek = .Some(part) }; s.go_to(s.play.duration * part) }
         .Peek(part) => s.peek = part
         .GoTo(t) => s.go_to(t)
-        .Volume(n) => { s.volume = n; Av.volume(n) }
+        .Volume(n) => { s.volume = n; s.practice.told_quiet = false; Av.volume(n) }
         .Reload => {} // the window loop reads the file
         .Seek(by) => if !(s.play.over && by > 0.0) { s.go_to(s.play.time + by) }
     }
@@ -469,7 +493,8 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
             for i in 0..s.beside.comments.len() { if !comment.is_empty() && s.beside.comments[i].id == comment { s.beside.comments[i].liked = !s.beside.comments[i].liked } }
             if move then is .Some(job) { s.jobs.push(move job) }
         }
-        .Sheet { .. } | .NoSheet { .. } => {}
+        .Sheet { video, sheet } => s.hear_sheet(video, sheet)
+        .NoSheet { video, why } => if s.on_screen(video) { s.practice.trouble = why }
         .NoLibrary { trouble } => {
             s.reading = false
             s.library_ns = 0
@@ -521,11 +546,12 @@ fn App.follow(mut s: App) needs { Av } {
     s.prepare_ending()
     s.follow_ending()
 
+    s.follow_practice()
     if s.beside.posting { s.hear_posted(Av.posted()) }
     s.fit_stream()
 
     let covering = s.stage.covering(s.now)
-    let at = if covering { s.stage.picture(picture_rect(s), s.play.aspect, s.stage.grow.sample(s.now).x) } else { picture_rect(s) }
+    let at = if covering { s.stage.picture(picture_rect(s), s.play.aspect, s.stage.grow.sample(s.now).x, s.cover_room()) } else { picture_rect(s) }
     Av.surface(if covering { 1 } else { 0 }, at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64())
 }
 
@@ -569,7 +595,7 @@ fn see_window(mut s: App, mut r: ui.app.Runner<Win, Msg>) {
     }
 }
 
-fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, calls: std.sync.Channel<Call>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, songs: std.sync.Channel<Song>, calls: std.sync.Channel<Call>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in, silent: std.sys.Env.var("REEL_SILENT").is_some() }
     s.marks = load_marks(s.home)
     s.found = load_perspectives(s.home)
@@ -597,6 +623,7 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.s
         }
         if s.keep_library { s.keep_library = false; let _ = Net.keep(library_path(s.home), std.bytes.of_str(std.json.encode(Library { channels: s.channels.clone(), history: s.history.clone() }))) }
         while news.try_recv() is .Ok(item) { hear(mut s, mut r, move item) }
+        loop { let moved = Av.midi_next(); if moved >= 256 { break }; s.touch(moved) }
         if s.video.is_some() { s.follow(); see_window(mut s, mut r); r.invalidate(.Main) }
         if s.asking { s.asking = false; if s.log_in() { s.load(.New) } }
         if s.called { s.called = false; answer_call(mut s, mut r, listener, calls) }
@@ -606,9 +633,10 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.s
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
         for job in std.mem.take(mut s.quiet) { let _ = quiet.send(job.clone()) }
         for ask in std.mem.take(mut s.asks) { let _ = asks.send(ask.clone()) }
+        for song in std.mem.take(mut s.songs) { let _ = songs.send(song.clone()) }
         for id in std.mem.take(mut s.wanted) { let _ = thumbs.send(id.clone()) }
         // The page draws the video by itself. The display's clock is only for reel's own motion.
-        Av.tick_run(if s.stage.grow.is_active(s.now) || s.beside.slide.is_active(s.now) || s.part.is_active(s.now) || (s.reading() && s.beside.said.glide.is_active(s.now)) { 1 } else { 0 })
+        Av.tick_run(if s.stage.grow.is_active(s.now) || s.beside.slide.is_active(s.now) || s.part.is_active(s.now) || s.practice.slide.is_active(s.now) || (s.practicing() && s.play.playing && !s.play.held) || (s.reading() && s.beside.said.glide.is_active(s.now)) { 1 } else { 0 })
     }
     let _ = Net.keep(marks_path(s.home), std.bytes.of_str(std.json.encode(s.marks)))
     for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
@@ -629,11 +657,13 @@ pub fn main() -> u8 {
         let jobs = std.sync.Channel.new<Job>(0)
         let quiet = std.sync.Channel.new<Job>(0)
         let asks = std.sync.Channel.new<Ask>(0)
+        let songs = std.sync.Channel.new<Song>(0)
         let calls = std.sync.Channel.new<Call>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
         let signed_in = Av.login() == 1
         let login_shell = std.sys.Env.var("SHELL") ?? "/bin/zsh"
+        let home = std.sys.Env.var("HOME") ?? ""
         scope {
             let a = fork { work(jobs, news) }
             let b = fork { work(jobs, news) }
@@ -649,10 +679,12 @@ pub fn main() -> u8 {
             let l = fork { work_calls(calls) }
             let m = fork { work_calls(calls) }
             let n = fork { work_calls(calls) }
-            window(jobs, quiet, asks, calls, thumbs, news, signed_in, listener)
+            let o = fork { work_piano(songs, news, home, login_shell) }
+            window(jobs, quiet, asks, songs, calls, thumbs, news, signed_in, listener)
             jobs.close()
             quiet.close()
             asks.close()
+            songs.close()
             calls.close()
             thumbs.close()
             std.tasks.Task.cancel(move a)
@@ -669,12 +701,14 @@ pub fn main() -> u8 {
             std.tasks.Task.cancel(move l)
             std.tasks.Task.cancel(move m)
             std.tasks.Task.cancel(move n)
+            std.tasks.Task.cancel(move o)
         }
         std.sys.Net.close_quiet(move listener)
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move quiet)
         std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move songs)
         std.sync.Channel.close_drain(move calls) { move call => hang_up(move call) }
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)

@@ -2,7 +2,7 @@
 /// account, with no window. For looking at a change to the design.
 namespace reel
 
-fn shoot(mut s: App, path: str) needs { ui.WindowHost, Av, Net } {
+fn shoot(mut s: App, path: str, win: Win = .Main) needs { ui.WindowHost, Av, Net } {
     let r = ui.app.Runner.open_headless<Win, Msg>()
     defer r.close()
     let upload = true
@@ -29,7 +29,7 @@ fn shoot(mut s: App, path: str) needs { ui.WindowHost, Av, Net } {
         r.invalidate_all()
         r.wake_now()
     }
-    let _ = r.with_window(Win.Main) { mut w => let _ = w.screenshot(path) }
+    let _ = r.with_window(win) { mut w => let _ = w.screenshot(path) }
 }
 
 /// The library as it is now, asked for one channel at a time.
@@ -101,6 +101,28 @@ fn shoot_watch(dir: str, name: str, tab: Option<Tab>, width: f32, ended: bool = 
     shoot(mut s, "${dir}/${name}.png")
 }
 
+/// Playing along, stopped at a chord with one of its keys struck and a wrong one beside it.
+fn shoot_piano(dir: str, name: str, width: f32) needs { ui.WindowHost, Av, Net } {
+    let window = Rect { w: width, h: 700.0 }
+    let s = App { tick_fd: Av.tick_fd(), opens_at: window, size: window, video: .Some(Video { id: "w7mole4Cfak" }), play: Playback { playing: true, held: true, time: 19.9, duration: 189.0 } }
+    s.wanted.push("w7mole4Cfak")
+    s.practice = Practice { on: true, slide: ui.motion.Track.rest(1.0), piano: "Digital Piano" }
+    let notes: Vec<Note> = []
+    for i in 0..12u64 {
+        let at = 20.0 + i.to_f64() * 0.5
+        notes.push(Note { at, end: at + 0.45, pitch: [76u64, 73, 74, 76, 81, 80][i % 6] })
+        if i % 2 == 0 { notes.push(Note { at, end: at + 0.95, pitch: [45u64, 52, 57][i / 2 % 3], left: true }) }
+    }
+    by_time(mut notes)
+    s.hear_sheet("w7mole4Cfak", Sheet { notes, known: Vec.filled(38, true) })
+    s.play.time = 20.1
+    s.touch(128 + 76)
+    s.touch(128 + 47)
+    let full = s.size.w > 1200.0
+    if full { s.stage = Stage { full, grow: ui.motion.Track.rest(1.0), window: window, display: window } }
+    shoot(mut s, "${dir}/${name}.png", if full { .Cover } else { .Main })
+}
+
 fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let account = std.sys.Env.var("HOME") ?? ""
     let _ = Av.login()
@@ -122,6 +144,9 @@ fn preview(dir: str, words: str) -> u8 needs { ui.WindowHost, Av, Net, std.sys.S
         shoot_page(dir, library, "channel", .Channel, Place { id: c.id.clone(), title: c.name.clone() })
     }
     shoot_watch(dir, "watch", .None, 1120.0)
+    shoot_piano(dir, "piano", 1120.0)
+    shoot_piano(dir, "piano-narrow", 620.0)
+    shoot_piano(dir, "piano-full", 1244.0)
     shoot_watch(dir, "comments", .Some(.Comments), 1120.0)
     shoot_watch(dir, "transcript", .Some(.Transcript), 1120.0)
     shoot_watch(dir, "transcript-narrow", .Some(.Transcript), 620.0)

@@ -9,6 +9,9 @@ extern service Av {
     fn max_lines(lines: u64) = "reel_max_lines"
     fn captions(on: u64) = "reel_captions"
     fn seek(seconds: f64) = "reel_seek"
+    /// Where to stop until the piano is played, below 0 for nowhere, and how fast to go there.
+    fn hold(at: f64) = "reel_hold"
+    fn pace(times: f64) = "reel_pace"
     fn state(mut out: [f64]) = "reel_state"
     fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"
     fn surface(cover: u64, x: f64, y: f64, w: f64, h: f64) = "reel_surface"
@@ -28,6 +31,9 @@ extern service Av {
     fn turn() = "reel_turn"
     fn browser(url: [u8]) = "reel_browser"
     fn cursor_hidden(hidden: u64) = "reel_cursor_hidden"
+    fn midi_open() = "reel_midi_open"
+    fn midi_next() -> u64 = "reel_midi_next"
+    fn midi_name(mut out: [u8]) -> u64 = "reel_midi_name"
 }
 
 @derive(Copy)
@@ -46,12 +52,14 @@ struct Playback {
     refused: bool = false
     /// Google wants to see that a person is there.
     questioned: bool = false
+    /// It waits for the piano, and still counts as playing.
+    held: bool = false
     /// When reel last asked for play or pause. The page takes a moment to follow.
     asked_ns: u64 = 0
 }
 
 fn Playback.refresh(mut p: Playback) needs { Av } {
-    let raw: [f64; 11] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let raw: [f64; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     Av.state(mut raw)
     p.time = raw[0]
     p.duration = raw[1]
@@ -63,6 +71,7 @@ fn Playback.refresh(mut p: Playback) needs { Av } {
     p.must_sign_in = raw[8] > 0.0
     p.refused = raw[9] > 0.0
     p.questioned = raw[10] > 0.0
+    p.held = raw[11] > 0.0
     // The media keys and headphones go straight to the page, so it knows better than reel.
     if p.seen && std.perf.now_ns() - p.asked_ns > 700_000_000 { p.playing = raw[2] == 0.0 && !p.over }
 }

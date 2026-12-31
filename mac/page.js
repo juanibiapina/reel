@@ -54,7 +54,10 @@
   const reel = window.__reel = {
     volume: start.volume, most: start.most, want: !start.paused, captions: !!start.captions,
     caption(on) { reel.captions = on; document.documentElement.classList.toggle('reel-captions', on); },
-    play(on) { reel.want = on; if (on && hushed) unhush(); const p = player(), v = video(); if (v) { if (on && p && p.playVideo && over(p, v)) p.playVideo(); else if (on) v.play(); else v.pause(); } },
+    // Playing along on a piano: the video stops at `hold` by itself, and goes on once that is moved. To reel it
+    // plays all the while, and only waits.
+    hold: null, held: false, pace: 1,
+    play(on) { reel.want = on; if (on && hushed) unhush(); if (reel.held) { if (!on) tick(); return; } const p = player(), v = video(); if (v) { if (on && p && p.playVideo && over(p, v)) p.playVideo(); else if (on) v.play(); else v.pause(); } },
     seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); settled = true; },
   };
   // YouTube's apps for a TV can't post comments, so this does it the way this page would.
@@ -160,7 +163,9 @@
     // "Video paused. Continue watching?"
     const ask = document.querySelector('yt-confirm-dialog-renderer #confirm-button button, yt-confirm-dialog-renderer #confirm-button');
     if (ask && ask.closest('tp-yt-paper-dialog')?.style.display !== 'none' && v.paused && reel.want === true) { ask.click(); v.play(); }
-    say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused, ended: over(p, v), ready: v.readyState,
+    if (!ad && p.setPlaybackRate && v.playbackRate !== reel.pace) p.setPlaybackRate(reel.pace);
+    const waits = reel.held && reel.want;
+    say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused && !waits, held: waits, pace: v.playbackRate, ended: over(p, v), ready: v.readyState,
       w: v.videoWidth, h: v.videoHeight, ad, skipped, asked, n: start.n, again, status: s.status || '', reason: s.reason || '',
       id: (p.getVideoData && p.getVideoData().video_id) || '', title: (p.getVideoData && p.getVideoData().title) || '', author: (p.getVideoData && p.getVideoData().author) || '',
       frames: v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0,
@@ -168,6 +173,19 @@
   };
   for (const e of ['play', 'playing', 'pause', 'ended', 'seeked', 'waiting', 'loadeddata']) document.addEventListener(e, (x) => { if (x.target === video()) tick(e); }, true);
   setInterval(tick, 250);
+  // A note is a few hundredths of a second, so this looks more often than the rest.
+  setInterval(() => {
+    if (reel.hold === null && !reel.held) return;
+    const v = video();
+    if (!v || hushed) return;
+    if (reel.hold !== null && v.currentTime >= reel.hold) {
+      if (!v.paused) { reel.held = true; v.pause(); tick('held'); }
+    } else if (reel.held) {
+      reel.held = false;
+      if (reel.want) v.play();
+      tick('released');
+    }
+  }, 8);
   // Quicker while there is nothing to see yet.
   const eager = setInterval(() => { const v = video(); if (v && v.readyState >= 2) clearInterval(eager); else tick(); }, 50);
 })();

@@ -139,8 +139,8 @@ fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, peek: Opti
 
 fn bar(mut v: ui.View<Msg>, s: App) {
     let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
-    // Everything on the row but the scrubber: three buttons, two times and the five gaps.
-    let rest: f32 = 3.0 * 36.0 + 2.0 * 56.0 + 5.0 * 12.0
+    // Everything on the row but the scrubber: four buttons, two times and the six gaps.
+    let rest: f32 = 4.0 * 36.0 + 2.0 * 56.0 + 6.0 * 12.0
     v.stack("bar", at(Rect { y: s.size.h - BAR })) { mut v =>
         v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
             let on = s.play.playing
@@ -149,6 +149,7 @@ fn bar(mut v: ui.View<Msg>, s: App) {
             v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
             scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, s.peek, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
+            icon_button(mut v, "piano", if s.practice.on { "Stop playing along" } else { "Play along on a piano" }, if s.practice.on { "pianokeys.inverse" } else { "pianokeys" }, .Piano(!s.practice.on))
             icon_button(mut v, "panel", if s.beside.open { "Hide details and comments" } else { "Details and comments" }, if s.beside.open { "sidebar.trailing" } else { "text.bubble" }, .Panel)
             icon_button(mut v, "shrink", "Shrink to the bar", "arrow.down.right.and.arrow.up.left", .Back)
         }
@@ -161,14 +162,25 @@ fn watch(mut v: ui.View<Msg>, s: App) {
         v.key(.Space, ui.Mods {}, .TogglePlay)
         v.key(.Char { ch: 'f' }, ui.Mods {}, .ToggleFull)
         v.key(.Char { ch: 'i' }, ui.Mods {}, .Panel)
-        v.key(.Left, ui.Mods {}, .Seek(-s.settings.skip.to_f64()))
-        v.key(.Right, ui.Mods {}, .Seek(s.settings.skip.to_f64()))
+        v.key(.Char { ch: 'p' }, ui.Mods {}, .Piano(!s.practice.on))
+        let skip = s.settings.skip.to_f64()
+        v.key(.Left, ui.Mods {}, if s.practicing() { .StepChord(false) } else { .Seek(-skip) })
+        v.key(.Right, ui.Mods {}, if s.practicing() { .StepChord(true) } else { .Seek(skip) })
+        if s.practicing() {
+            v.key(.Char { ch: 'r' }, ui.Mods {}, .Repeat)
+            v.key(.Char { ch: 'm' }, ui.Mods {}, .Quiet)
+        }
         v.key(.Escape, ui.Mods {}, .Back)
     }
     let r = picture_rect(s)
     picture(mut v, s, r)
     v.stack("tap", at(r)) { mut v =>
         v.stack("area", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v => v.on_click(.Tap) }
+    }
+    let strip = s.practice_room()
+    if strip > 0.0 {
+        let whole = practice_height(Rect { w: s.size.w, h: s.size.h })
+        practice_view(mut v, s, Rect { y: s.size.h - BAR - strip, w: s.size.w - (if s.size.w >= WIDE { PANEL * s.beside.slide.sample(s.now).x } else { 0.0 }), h: whole })
     }
     next_videos(mut v, s)
     panel(mut v, s)
@@ -184,12 +196,12 @@ test "pointing at the bar shows the place there, and a click goes to it" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => draw(.Main, s, mut v) })
         let y = s.size.h - BAR * 0.5
         // The middle of the line.
-        for ev in [ui.Input.Move { x: 536.0, y }, ui.Input.Down { x: 536.0, y }, ui.Input.Up { x: 536.0, y }] {
+        for ev in [ui.Input.Move { x: 512.0, y }, ui.Input.Down { x: 512.0, y }, ui.Input.Up { x: 512.0, y }] {
             w.input_with(mut s, ev, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
             assert s.peek is .Some(part) && (part - 0.5).abs() < 0.01
         }
         assert (s.play.time - 300.0).abs() < 5.0
-        w.input_with(mut s, .Move { x: 536.0, y: 200.0 }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
+        w.input_with(mut s, .Move { x: 512.0, y: 200.0 }, { s, mut v => draw(.Main, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
         assert s.peek.is_none()
         assert chapter_at([Chapter { title: "One", at: 15.0 }], 3.0).is_none()
     }

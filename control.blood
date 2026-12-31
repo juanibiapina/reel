@@ -18,6 +18,8 @@ reel controls the reel app, and opens it when it isn't running.
   reel full [on|off]        full screen
   reel panel [on|off|TAB]   beside the video: comments, transcript, chapters, about or related
   reel like [on|off]        the video
+  reel piano [on|off]       the video waits at each chord for a MIDI piano to play it
+  reel piano left|right|both|50|75|100|repeat   the hands, the speed in percent, a part from here and then up to here
   reel chapters             of the video, one a line: time, title
   reel find WORDS...        what a search finds, one a line as in list, with the window left as it is
   reel transcript [URL|ID]  what is said in the open video or another, one a line: time, text
@@ -51,6 +53,7 @@ struct Status {
     frames: u64
     lines: u64
     signed_in: bool
+    piano: str
     trouble: str
 }
 
@@ -68,7 +71,7 @@ fn status_of(s: App) -> Status {
         id: v.id.clone(), title: v.title.clone(), channel: v.channel.clone()
         time: s.play.time.to_u64(), duration: s.play.duration.to_u64()
         full: s.stage.full, volume: s.volume, frames: s.play.frames, lines: s.play.lines
-        signed_in: s.signed_in, trouble: if s.refusal.is_empty() { s.trouble.clone() } else { s.refusal.clone() }
+        signed_in: s.signed_in, piano: if s.practicing() { "${s.practice.says(s.play.held)} · ${s.practice.about()}" } else { "" }, trouble: if s.refusal.is_empty() { s.trouble.clone() } else { s.refusal.clone() }
     }
 }
 
@@ -77,7 +80,8 @@ fn Status.text(t: Status) -> str {
     let what = if t.id.is_empty() { "${t.state} · ${t.page} · ${t.videos} videos" }
         else { "${t.state} · ${clock(t.time.to_f64())} of ${clock(t.duration.to_f64())}${if t.full { " · full screen" } else { "" }}${if t.title.is_empty() { "" } else { "\n${joined(t.title, t.channel)}" }}\nhttps://youtu.be/${t.id}" }
     let more = if !t.trouble.is_empty() { "\n${t.trouble}" } else { "" }
-    "${what}\n${who}${more}\n"
+    let piano = if t.piano.is_empty() { "" } else { "\n${t.piano}" }
+    "${what}${piano}\n${who}${more}\n"
 }
 
 /// A channel by its id, its name, or part of its name.
@@ -206,6 +210,19 @@ fn understand(s: App, words: Vec<str>) -> Answer {
         "panel" => if !watching { idle } else if (rest == "on" && s.beside.open && !s.aside) || (rest == "off" && (s.aside || !s.beside.open)) { .Say("") }
             else if rest.is_empty() || rest == "on" || rest == "off" { .Do(.Panel) }
             else if tab_named(rest) is .Some(tab) { .Do(.Tab(tab)) } else { .No("The panel is on, off, comments, transcript, chapters, about or related.") }
+        "piano" => if !watching { idle } else { match rest {
+            "" => .Do(.Piano(s.aside || !s.practice.on))
+            "on" => .Do(.Piano(true))
+            "off" => .Do(.Piano(false))
+            "left" => .Do(.Play(.Left))
+            "right" => .Do(.Play(.Right))
+            "both" => .Do(.Play(.Both))
+            "50" => .Do(.Pace(50))
+            "75" => .Do(.Pace(75))
+            "100" => .Do(.Pace(100))
+            "repeat" => if s.practicing() { .Do(.Repeat) } else { .No("Turn the piano on first.") }
+            _ => .No("The piano is on, off, left, right, both, 50, 75, 100 or repeat.")
+        } }
         "like" => {
             let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
             let liked = d.rating is .Like

@@ -146,20 +146,12 @@ fn share_out(mut notes: Vec<Note>) {
     }
 }
 
-/// Gets one stream of a video as a file. An app isn't given the PATH of a terminal, so the login shell starts
-/// yt-dlp. Fails with what to tell the person.
-fn download(video: str, form: str, path: str, login_shell: str) -> Result<bool, str> needs { std.sys.Process, std.sys.Fs } {
-    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
-    let cmd = std.sys.command(login_shell)
-    for a in ["-lc", "exec yt-dlp \"$@\"", "reel", "-q", "--no-warnings", "--no-playlist", "--socket-timeout", "15", "-f", form.clone(), "-o", path.clone(), "--", video.clone()] { cmd.args.push(a.clone()) }
-    let _ = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => return .Err("yt-dlp couldn't be started.")
-        std.sys.Nonzero { output } => {
-            let lines = output.stderr.trim().lines()
-            return .Err(if lines.is_empty() { "yt-dlp couldn't get the video's sound." } else { "yt-dlp: ${lines[lines.len() - 1]}" })
-        }
-    }
-    .Ok(true)
+const LONGEST_DOWNLOAD_NS: u64 = 300_000_000_000
+
+/// Gets one stream of a video as a file, or what to tell the person.
+fn download(video: str, form: str, folder: str, name: str, login_shell: str) -> Result<str, str> needs { std.sys.Process, std.sys.Fs } {
+    std.sys.Fs.remove("${folder}/${name}") catch { std.sys.IoError { .. } => {} }
+    run_own("yt-dlp", ["-q", "--no-warnings", "--no-playlist", "--socket-timeout", "15", "-f", form.clone(), "-o", name.clone(), "--", video.clone()], folder, login_shell, LONGEST_DOWNLOAD_NS)
 }
 
 /// Fewer than this in a whole video is something else that rang like a piano.
@@ -173,7 +165,7 @@ fn learn(song: Song, home: str, login_shell: str, tell_sheet: |Sheet| -> bool) -
     let folder = "${home}/Library/Caches/com.juanibiapina.reel.piano"
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return .Err("There is no place for the video's sound.") }
     let file = "${folder}/sound.m4a"
-    if download(song.video, "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/best[ext=mp4]", file, login_shell) is .Err(why) { return .Err(why) }
+    if download(song.video, "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/best[ext=mp4]", folder, "sound.m4a", login_shell) is .Err(why) { return .Err(why) }
     let count: u64 = 0
     let sound = Ear.sound(file, mut count)
     std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => {} }
@@ -202,7 +194,7 @@ fn learn(song: Song, home: str, login_shell: str, tell_sheet: |Sheet| -> bool) -
     if sheet.notes.len() < FEWEST { return .Err("There is no piano to hear in this video.") }
 
     let picture = "${folder}/picture.mp4"
-    if download(song.video, "bestvideo[height<=360][vcodec^=avc1]/bestvideo[height<=480][ext=mp4]", picture, login_shell) is .Ok(_) {
+    if download(song.video, "bestvideo[height<=360][vcodec^=avc1]/bestvideo[height<=480][ext=mp4]", folder, "picture.mp4", login_shell) is .Ok(_) {
         if look_at(picture, sheet.notes) is .Some(shown) {
             sheet.notes = shown
             let _ = tell_sheet(sheet)

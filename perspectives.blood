@@ -40,31 +40,37 @@ fn read_perspectives(answer: str) -> Perspectives fails { std.json.Bad } {
     Perspectives { videos, ..all }
 }
 
-/// Runs pi and gives what it wrote, or why there is nothing. `video` is its id, its title and what is said in
-/// it. An app isn't given the PATH of a terminal, so the login shell starts pi.
-fn ask_pi(video: str, login_shell: str) -> Result<str, str> needs { std.sys.Process } {
-    let failed = Result<str, str>.Err("pi couldn't be started.")
-    let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return failed }
+/// Runs a program of the person's own and gives what it wrote, or what to tell them. An app isn't given the PATH
+/// of a terminal, so the login shell starts it.
+fn run_own(name: str, args: Vec<str>, folder: str, login_shell: str, longest_ns: u64) -> Result<str, str> needs { std.sys.Process } {
+    let failed = Result<str, str>.Err("${name} couldn't be started.")
     let cmd = std.sys.command(login_shell)
-    for a in ["-lc", "exec pi \"$@\"", "reel", "-p", "--no-session", "--no-skills", "--no-context-files", "--no-extensions", "--no-builtin-tools", "--no-mcp",
-              "-e", "${app}/Resources/perspectives.ts", "@${app}/Resources/perspectives.md", video.clone()] { cmd.args.push(a.clone()) }
-    cmd.cwd = "${app}/Resources"
-    let pi = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { _ => return failed }
+    for a in ["-lc", "exec ${name} \"$@\"", "reel"] { cmd.args.push(a.clone()) }
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.cwd = folder.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { _ => return failed }
     let began = std.perf.now_ns()
     let out = std.bytes.Bytes.new()
     loop {
-        let read = try { pi.read_stdout_within(mut out, 500_000_000)? }
-        // Reel is quitting, or pi is stuck.
-        if std.tasks.scope_cancelled() || std.perf.now_ns() - began > LONGEST_LOOK_NS { std.sys.IoChild.abort(move pi); return .Err("pi took too long.") }
+        let read = try { child.read_stdout_within(mut out, 500_000_000)? }
+        // Reel is quitting, or the program is stuck.
+        if std.tasks.scope_cancelled() || std.perf.now_ns() - began > longest_ns { std.sys.IoChild.abort(move child); return .Err("${name} took too long.") }
         match move read {
             .Ok(n) => if n == 0 { break }
-            .Err(e) => if !(e.kind is .TimedOut) { std.sys.IoChild.abort(move pi); return .Err("pi stopped before it had an answer.") }
+            .Err(e) => if !(e.kind is .TimedOut) { std.sys.IoChild.abort(move child); return .Err("${name} stopped before it was done.") }
         }
     }
-    let end = std.sys.IoChild.close(move pi) catch { _ => return failed }
+    let end = std.sys.IoChild.close(move child) catch { _ => return failed }
     if end.status is .Code { code } && code == 0 { return .Ok(out.to_str() ?? "") }
     let lines = end.stderr.trim().lines()
-    .Err(if lines.is_empty() { "pi stopped before it had an answer." } else { "pi: ${lines[lines.len() - 1]}" })
+    .Err(if lines.is_empty() { "${name} stopped before it was done." } else { "${name}: ${lines[lines.len() - 1]}" })
+}
+
+/// `video` is its id, its title and what is said in it.
+fn ask_pi(video: str, login_shell: str) -> Result<str, str> needs { std.sys.Process } {
+    let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return .Err("pi couldn't be started.") }
+    run_own("pi", ["-p", "--no-session", "--no-skills", "--no-context-files", "--no-extensions", "--no-builtin-tools", "--no-mcp",
+        "-e", "${app}/Resources/perspectives.ts", "@${app}/Resources/perspectives.md", video.clone()], "${app}/Resources", login_shell, LONGEST_LOOK_NS)
 }
 
 fn work_perspectives(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, login_shell: str) needs { Net, std.sys.Process } {

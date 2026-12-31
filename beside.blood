@@ -55,13 +55,13 @@ fn panel_rect(s: App) -> Rect {
 /// What the panel leaves of the window when it is all the way open.
 fn beside_panel(s: App) -> Rect {
     let p = panel_rect(s)
-    if s.size.w >= WIDE { Rect { w: s.size.w - p.w, h: p.h } } else { Rect { w: s.size.w, h: p.y } }
+    if s.size.w >= WIDE { Rect { w: s.size.w - p.w, h: (p.h - s.practice_room()).max(1.0) } } else { Rect { w: s.size.w, h: p.y } }
 }
 
 /// The picture's place, on its way between the whole window and what the panel leaves of it.
 fn picture_rect(s: App) -> Rect {
     if s.aside { return player_picture(s) }
-    let whole = Rect { w: s.size.w, h: (s.size.h - BAR).max(1.0) }.fit(s.play.aspect)
+    let whole = Rect { w: s.size.w, h: (s.size.h - BAR - s.practice_room()).max(1.0) }.fit(s.play.aspect)
     let t = s.beside.slide.sample(s.now).x
     let beside = beside_panel(s)
     let now = whole.mix(beside.fit(s.play.aspect), t)

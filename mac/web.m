@@ -344,10 +344,19 @@ void reel_captions(uint64_t on) {
     }
 }
 
+// Stops the video at a time until the next call. Below 0 it doesn't stop.
+void reel_hold(double at) {
+    @autoreleasepool { tell_page(at < 0 ? @"__reel.hold=null" : [NSString stringWithFormat:@"__reel.hold=%.3f", at]); }
+}
+
+void reel_pace(double times) {
+    @autoreleasepool { tell_page([NSString stringWithFormat:@"__reel.pace=%.2f", times]); }
+}
+
 // time, duration, paused, over, has a picture, width, height, frames shown, must sign in, refused, Google
-// wants to see a person first
+// wants to see a person first, held for the piano
 void reel_state(double *out, size_t n) {
-    if (n < 11) return;
+    if (n < 12) return;
     @autoreleasepool {
         for (size_t i = 0; i < n; i++) out[i] = 0;
         out[2] = 1;
@@ -356,7 +365,8 @@ void reel_state(double *out, size_t n) {
         bool paused = [heard[@"paused"] boolValue];
         double t = [heard[@"t"] doubleValue], d = [heard[@"d"] doubleValue];
         // The page speaks four times a second; between that the clock runs on here.
-        if (!paused && pictured && [heard[@"ready"] intValue] >= 3) t += MIN(CACurrentMediaTime() - heard_at, 0.5);
+        bool held = [heard[@"held"] boolValue];
+        if (!paused && !held && pictured && [heard[@"ready"] intValue] >= 3) t += MIN(CACurrentMediaTime() - heard_at, 0.5) * [heard[@"pace"] doubleValue];
         NSString *status = heard[@"status"];
         out[0] = d > 0 ? MIN(t, d) : t;
         out[1] = d;
@@ -368,6 +378,7 @@ void reel_state(double *out, size_t n) {
         out[7] = [heard[@"frames"] doubleValue];
         out[8] = !pictured && [status isEqualToString:@"LOGIN_REQUIRED"];
         out[9] = !pictured && status.length && ![status isEqualToString:@"OK"] && ![status isEqualToString:@"LOGIN_REQUIRED"];
+        out[11] = held;
     }
 }
 
