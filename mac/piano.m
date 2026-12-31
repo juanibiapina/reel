@@ -6,6 +6,8 @@
 #import <CoreML/CoreML.h>
 #include <os/lock.h>
 #include <stdint.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 void reel_wake(void);
 
@@ -19,7 +21,33 @@ static unsigned keys_in, keys_out;
 static MIDIClientRef client;
 static MIDIPortRef port;
 
+// The phones that listen, each by a connection that stays open. They hear of a key from CoreMIDI's own thread, as
+// it matters how soon. Everything about them happens on one queue.
+static int phones[4], phone_count;
+static NSString *phone_piano;
+
+static dispatch_queue_t phone_line(void) {
+    static dispatch_queue_t line;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ line = dispatch_queue_create("reel.phones", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0)); });
+    return line;
+}
+
+static bool tell_phone(int fd, NSString *text) {
+    NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];
+    return send(fd, d.bytes, d.length, MSG_DONTWAIT) == (ssize_t)d.length;
+}
+
+static void tell_phones(NSString *text) {
+    for (int i = phone_count - 1; i >= 0; i--) {
+        if (tell_phone(phones[i], text)) continue;
+        close(phones[i]);
+        phones[i] = phones[--phone_count];
+    }
+}
+
 static void key_moved(uint8_t pitch, bool down) {
+    dispatch_async(phone_line(), ^{ if (phone_count) tell_phones([NSString stringWithFormat:@"data: %d\n\n", pitch | (down ? 128 : 0)]); });
     os_unfair_lock_lock(&keys_lock);
     if (keys_in - keys_out < sizeof keys) keys[keys_in++ % sizeof keys] = pitch | (down ? 128 : 0);
     os_unfair_lock_unlock(&keys_lock);
@@ -84,6 +112,50 @@ uint64_t reel_midi_name(uint8_t *out, size_t n) {
         }
         return 0;
     }
+}
+
+static NSString *piano_line(void) {
+    uint8_t name[256];
+    uint64_t n = reel_midi_name(name, sizeof name);
+    return [NSString stringWithFormat:@"event: piano\ndata: %@\n\n", [text_of(name, n) stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+}
+
+// Tells a phone of every key from now on, over a connection that is open already. The caller may close its own end.
+void reel_phone_listen(int32_t fd) {
+    int own = dup(fd), on = 1;
+    if (own < 0) return;
+    setsockopt(own, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+    // CoreMIDI tells of pianos coming and going on the thread that asked first, which has to be the main one.
+    dispatch_async(dispatch_get_main_queue(), ^{ reel_midi_open(); });
+    dispatch_async(phone_line(), ^{
+        static dispatch_source_t beat;
+        static id<NSObject> awake;
+        // The oldest is most likely a phone that left without a word.
+        if (phone_count == 4) { close(phones[0]); memmove(phones, phones + 1, 3 * sizeof *phones); phone_count--; }
+        phones[phone_count++] = own;
+        phone_piano = nil;
+        if (beat) return;
+        awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"A phone listens to the piano"];
+        beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, phone_line());
+        // A phone's Wi-Fi dozes off within a moment and then hands things over late, so this keeps it up.
+        dispatch_source_set_timer(beat, DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+        __block int beats = 0;
+        dispatch_source_set_event_handler(beat, ^{
+            @autoreleasepool {
+                if (beats++ % 10 == 0 || !phone_piano) {
+                    NSString *line = piano_line();
+                    if (![line isEqualToString:phone_piano]) { phone_piano = line; tell_phones(line); }
+                }
+                tell_phones(@"data: .\n\n");
+                if (phone_count) return;
+                dispatch_source_cancel(beat);
+                beat = nil;
+                [NSProcessInfo.processInfo endActivity:awake];
+                awake = nil;
+            }
+        });
+        dispatch_resume(beat);
+    });
 }
 
 // The whole sound of a file, one channel at 16 kHz as the network wants it. Holds it until reel_fetch_free.

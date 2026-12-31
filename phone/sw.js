@@ -1,10 +1,10 @@
 // The page opens without the Mac: from what is kept, while a newer one is fetched for the next time. The songs are
 // kept by app.js, which knows when they change.
-const KEPT = 'page'
+const KEPT = 'page 2'
 const FILES = ['/', '/app.js', '/practice.js', '/manifest.webmanifest', '/icon-192.png']
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(KEPT).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())))
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()))
+self.addEventListener('activate', (e) => e.waitUntil(caches.delete('page').then(() => self.clients.claim())))
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== location.origin || !FILES.includes(url.pathname)) return

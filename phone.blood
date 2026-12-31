@@ -1,6 +1,5 @@
-/// The page for a phone on the piano: only the falling notes and the keys, with no video. The phone has the piano
-/// plugged in itself and keeps the songs, so it asks reel for nothing while somebody plays. It is answered on this
-/// Mac alone, and `tailscale serve` takes it from there to the person's own devices.
+/// The page for a phone on the piano: only the falling notes and the keys, with no video. The phone keeps the songs,
+/// and hears from here which keys go down on the piano plugged into the Mac. It is answered on this Mac alone, and `tailscale serve` takes it from there to the person's own devices.
 namespace reel
 
 /// What is known of a song besides its notes. `added` counts up, so the newest comes first.
@@ -95,7 +94,7 @@ fn answer_phone(line: str, home: str, files: str) -> (Reply, Option<str>) needs 
 }
 
 /// Answers one request after another. Each takes a moment, as the notes are found elsewhere.
-fn work_phone(home: str, wanted: std.sync.Channel<str>, port: u64) needs { Net, std.sys.Net, std.sys.Fs, std.sys.Process } {
+fn work_phone(home: str, wanted: std.sync.Channel<str>, port: u64) needs { Net, Ear, std.sys.Net, std.sys.Fs, std.sys.Process } {
     let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return }
     // Another reel has it, such as the one in use while a copy is tested.
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return }
@@ -109,8 +108,13 @@ fn work_phone(home: str, wanted: std.sync.Channel<str>, port: u64) needs { Net, 
             let n = std.sys.Net.recv(caller, mut request) catch { std.sys.IoError { .. } => 0 }
             if n == 0 { whole = false; break }
         }
-        if whole {
-            let (reply, want) = answer_phone((request.to_str() ?? "").lines()[0], home, "${app}/Resources/phone")
+        let line = if whole { (request.to_str() ?? "").lines()[0].clone() } else { "" }
+        if line.starts_with("GET /keys ") {
+            // This one stays open, and piano.m goes on with it.
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n"
+            if (try { std.sys.Net.send(caller, std.bytes.of_str(head))? }).is_ok() { Ear.phone_listen(caller.borrow().raw_fd()) }
+        } else if whole {
+            let (reply, want) = answer_phone(line, home, "${app}/Resources/phone")
             if want is .Some(id) { let _ = wanted.send(id) }
             let head = "HTTP/1.1 ${reply.status}\r\nContent-Type: ${reply.form}\r\nContent-Length: ${reply.body.len()}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             try { std.sys.Net.send(caller, std.bytes.of_str(head))?; std.sys.Net.send(caller, reply.body)? } catch { std.sys.IoError { .. } => {} }

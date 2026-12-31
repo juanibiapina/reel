@@ -87,38 +87,42 @@ $('link').oninput = () => $('link').setCustomValidity('')
 
 // ---- The piano
 
+// Plugged into the Mac. Reel tells of each key as it moves, and ten times a second that it is still there.
 let piano = ''
-let midi
+let line = null
+let heard = 0
+let tried = 0
 const down = new Map()
-
-function hear({ data: [status, pitch, force] }) {
-  const what = status >> 4
-  if (what === 9 && force > 0) press(pitch)
-  else if (what === 8 || what === 9) down.delete(pitch)
-}
 
 function press(pitch) { down.set(pitch, now ? now.strike(pitch) : 'free') }
 
-function tellDevice() {
-  $('device').textContent = !navigator.requestMIDIAccess ? "This browser can't hear a piano. Use Chrome."
-    : midi === null ? 'Allow MIDI devices for this page in Chrome, to hear your piano.'
-    : piano ? `${piano} is connected.` : 'Plug your piano into this phone.'
+const linked = () => heard > 0 && performance.now() - heard < 3000
+
+function listen() {
+  line?.close()
+  line = new EventSource('/keys')
+  tried = performance.now()
+  line.onmessage = ({ data }) => {
+    heard = performance.now()
+    if (data === '.') return
+    const pitch = data & 127
+    if (data & 128) press(pitch)
+    else down.delete(pitch)
+  }
+  line.addEventListener('piano', ({ data }) => { heard = performance.now(); piano = data; down.clear(); tellDevice() })
 }
 
-async function connect() {
-  if (navigator.requestMIDIAccess && !midi) {
-    try { midi = await navigator.requestMIDIAccess() } catch { midi = null }
-    const all = () => {
-      const inputs = [...midi.inputs.values()].filter((i) => i.state === 'connected')
-      for (const i of inputs) i.onmidimessage = hear
-      if (!inputs.length) down.clear()
-      piano = inputs[0]?.name ?? ''
-      tellDevice()
-    }
-    if (midi) { midi.onstatechange = all; all() }
-  }
-  tellDevice()
+function tellDevice() {
+  const says = !heard && performance.now() - tried < 3000 ? 'Looking for your Mac…' : !linked() ? 'Open Reel on your Mac to play. You can look through the songs without it.' : piano ? `${piano} is connected.` : 'Plug your piano into the Mac.'
+  if ($('device').textContent !== says) $('device').textContent = says
 }
+
+// A connection that died in the phone's sleep says nothing of it.
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return
+  if (!linked()) { piano = ''; down.clear(); if (performance.now() - tried > 6000) listen() }
+  tellDevice()
+}, 2000)
 
 // ---- Playing
 
@@ -133,7 +137,6 @@ let last = 0
 async function play(song) {
   let notes
   try { notes = await notesOf(song.id) } catch { reached = false; draw(); return }
-  connect()
   now = new Practice(notes, saved('hands', 'both'))
   now.pace = saved('pace', 1)
   // Whole octaves around what is played, and never so few that the keys look like another instrument's.
@@ -210,7 +213,7 @@ function frame(t) {
   paintKeys(s)
   const chord = now.chord
   const names = chord ? [...chord.left.keys()].sort((a, b) => a - b).map(nameOf).join('  ') : ''
-  const says = now.paused ? 'Paused' : now.over ? 'That was all of it' : !piano ? (midi === null ? 'Allow MIDI devices in Chrome' : 'Plug in your piano') : names
+  const says = now.paused ? 'Paused' : now.over ? 'That was all of it' : !linked() ? 'Open Reel on your Mac' : !piano ? 'Plug your piano into the Mac' : names
   if ($('says').textContent !== says) $('says').textContent = says
   $('says').classList.toggle('quiet', !now.waiting || !piano)
   requestAnimationFrame(frame)
@@ -299,17 +302,20 @@ view.onpointerup = view.onpointercancel = (e) => {
 // ---- Coming in
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') { if (now) now.paused = true; return }
+  if (document.visibilityState !== 'visible') { if (now) now.paused = true; line?.close(); return }
+  listen()
   if (now) stayAwake()
   else refresh()
 })
 setInterval(() => { if (!now && document.visibilityState === 'visible' && (saved('waiting', []).length || songs.some((s) => s.state === 'coming'))) refresh() }, 4000)
 
 navigator.serviceWorker?.register('/sw.js')
+// A newer version of this page has come.
+if (navigator.serviceWorker?.controller) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!now) location.reload() })
 navigator.storage?.persist?.()
 history.replaceState(null, '', location.href)
 draw()
-connect()
+listen()
 const given = new URLSearchParams(location.search)
 const shared = videoOf([given.get('url'), given.get('text'), given.get('title')].filter(Boolean).join(' '))
 if (location.search) history.replaceState(null, '', '/')

@@ -4,6 +4,7 @@
 namespace reel
 
 shareable extern service Ear {
+    fn phone_listen(fd: i32) = "reel_phone_listen"
     fn sound(path: [u8], mut count: u64) -> u64 = "reel_sound"
     fn sound_copy(sound: u64, from: u64, mut out: [f32]) = "reel_sound_copy"
     fn hear(sound: [f32], mut out: [f32]) -> u64 = "reel_hear"
