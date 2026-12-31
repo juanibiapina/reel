@@ -2,7 +2,6 @@
 // of the files, and the network that hears which notes a piano plays.
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
-#import <CoreAudio/CoreAudio.h>
 #import <CoreMIDI/CoreMIDI.h>
 #import <CoreML/CoreML.h>
 #include <os/lock.h>
@@ -85,29 +84,6 @@ uint64_t reel_midi_name(uint8_t *out, size_t n) {
         }
         return 0;
     }
-}
-
-static uint32_t of_device(AudioObjectID device, AudioObjectPropertySelector what, AudioObjectPropertyScope scope) {
-    uint32_t value = 0, size = sizeof value;
-    AudioObjectPropertyAddress at = {what, scope, kAudioObjectPropertyElementMain};
-    return AudioObjectGetPropertyData(device, &at, 0, NULL, &size, &value) == noErr ? value : 0;
-}
-
-// How many seconds pass until sound handed to the speakers is heard. Bluetooth takes many times as long as a wire.
-double reel_sound_delay(void) {
-    AudioObjectID device = of_device(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal);
-    double rate = 0;
-    uint32_t size = sizeof rate;
-    AudioObjectPropertyAddress at = {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-    if (AudioObjectGetPropertyData(device, &at, 0, NULL, &size, &rate) != noErr || rate < 1) return 0;
-    AudioStreamID streams[8] = {0};
-    size = sizeof streams;
-    AudioObjectPropertyAddress of = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
-    AudioObjectGetPropertyData(device, &of, 0, NULL, &size, streams);
-    return (of_device(device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput)
-        + of_device(device, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput)
-        + of_device(device, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal)
-        + (streams[0] ? of_device(streams[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal) : 0)) / rate;
 }
 
 // The whole sound of a file, one channel at 16 kHz as the network wants it. Holds it until reel_fetch_free.
