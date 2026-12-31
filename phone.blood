@@ -42,14 +42,12 @@ fn videos_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-/// Every song, the newest first.
+/// The songs on the phone, the newest first.
 fn songs_known(home: str) -> Vec<SongRow> needs { std.sys.Fs } {
     let base = "${home}/Library/Application Support/reel"
     let heard = videos_in("${base}/piano")
-    let ids = videos_in("${base}/phone")
-    for id in heard { if !ids.contains(id) { ids.push(id.clone()) } }
     let all: Vec<(u64, SongRow)> = []
-    for id in ids {
+    for id in videos_in("${base}/phone") {
         let about = load_about(home, id) ?? About {}
         let state = if heard.contains(id) { "ready" } else if about.trouble.is_empty() { "coming" } else { "failed" }
         all.push((about.added, SongRow { id: id.clone(), title: about.title.clone(), channel: about.channel.clone(), state: state.clone(), trouble: about.trouble.clone() }))
@@ -68,6 +66,15 @@ fn read_request(line: str) -> (str, str, str) {
 
 fn not_found() -> Reply { Reply { status: "404 Not Found", form: "text/plain", body: std.bytes.of_str("There is nothing here.") } }
 
+/// Puts a video among the phone's songs, as the newest. Its notes are found by `work_wanted`.
+fn put_on_phone(home: str, id: str, title: str = "", channel: str = "") needs { Net, std.sys.Fs } {
+    let about = load_about(home, id) ?? About { title: title.clone(), channel: channel.clone() }
+    about.trouble = ""
+    about.added = 1
+    for x in videos_in("${home}/Library/Application Support/reel/phone") { if load_about(home, x) is .Some(o) && o.added >= about.added { about.added = o.added + 1 } }
+    let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
+}
+
 /// Answers a request, and says which video to go through because of it.
 fn answer_phone(line: str, home: str, files: str) -> (Reply, Option<str>) needs { Net, std.sys.Fs } {
     let (verb, path, query) = read_request(line)
@@ -83,12 +90,13 @@ fn answer_phone(line: str, home: str, files: str) -> (Reply, Option<str>) needs 
     }
     let .Some(id) = (if query.starts_with("v=") { video_id(query[2..query.len()].clone()) } else { Option<str>.None }) else { return (not_found(), .None) }
     if verb == "POST" && path == "/add" {
-        let about = load_about(home, id) ?? About {}
-        about.trouble = ""
-        about.added = 1
-        for x in videos_in("${home}/Library/Application Support/reel/phone") { if load_about(home, x) is .Some(o) && o.added >= about.added { about.added = o.added + 1 } }
-        let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
+        put_on_phone(home, id)
         return (Reply { body: std.bytes.of_str("{}") }, .Some(id))
+    }
+    // The notes stay for the piano mode here, and for when it is sent again.
+    if verb == "POST" && path == "/remove" {
+        std.sys.Fs.remove(about_path(home, id)) catch { std.sys.IoError { .. } => {} }
+        return (Reply { body: std.bytes.of_str("{}") }, .None)
     }
     (not_found(), .None)
 }
@@ -128,11 +136,14 @@ fn work_phone(home: str, wanted: std.sync.Channel<str>, port: u64) needs { Net, 
 fn work_wanted(home: str, wanted: std.sync.Channel<str>, login_shell: str) needs { Net, Ear, std.sys.Fs, std.sys.Process } {
     loop {
         let id = wanted.recv() catch { _ => break }
-        let about = load_about(home, id) ?? About {}
+        // Taken off the phone before its turn came.
+        let .Some(about) = load_about(home, id) else { continue }
+        Ear.phone_songs()
         if about.title.is_empty() {
             let found = try { fetch_details(id, Locale {})? }
             if move found is .Ok(d) { about.title = d.title.clone(); about.channel = d.channel.name.clone() }
         }
+        if load_about(home, id).is_none() { continue }
         let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
         let went = learn(Song { video: id.clone(), from: 0.0 }, home, login_shell, "phone") { _ => !std.tasks.scope_cancelled() }
         // Quitting is no trouble with the song. It is gone through again the next time.
@@ -140,6 +151,7 @@ fn work_wanted(home: str, wanted: std.sync.Channel<str>, login_shell: str) needs
             about.trouble = why
             let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
         }
+        Ear.phone_songs()
     }
 }
 
@@ -151,10 +163,16 @@ test "the phone gets the songs newest first, their notes, and nothing else of th
         let (_, first) = answer_phone("POST /add?v=bbbbbbbbbbb HTTP/1.1", home, home)
         let (_, second) = answer_phone("POST /add?v=ccccccccccc HTTP/1.1", home, home)
         assert first == .Some("bbbbbbbbbbb") && second == .Some("ccccccccccc")
-        assert [(s.id.clone(), s.state.clone()) for s in songs_known(home)] == [("ccccccccccc", "coming"), ("bbbbbbbbbbb", "coming"), ("aaaaaaaaaaa", "ready")]
+        assert [(s.id.clone(), s.state.clone()) for s in songs_known(home)] == [("ccccccccccc", "coming"), ("bbbbbbbbbbb", "coming")]
         let (notes, _) = answer_phone("GET /notes/aaaaaaaaaaa HTTP/1.1", home, home)
         assert notes.status == "200 OK" && notes.body.len() > 0
-        for line in ["GET /notes/../left.json HTTP/1.1", "GET /../../etc/passwd HTTP/1.1", "GET /add?v=ddddddddddd HTTP/1.1", "POST /add?v=../x HTTP/1.1", "GET", ""] {
+        // What was only practiced on the Mac isn't on the phone until it is sent, and is there at once then.
+        put_on_phone(home, "aaaaaaaaaaa", "Song", "Ann")
+        assert songs_known(home)[0] == SongRow { id: "aaaaaaaaaaa", title: "Song", channel: "Ann", state: "ready", trouble: "" }
+        let _ = answer_phone("POST /remove?v=aaaaaaaaaaa HTTP/1.1", home, home)
+        let (still, _) = answer_phone("GET /notes/aaaaaaaaaaa HTTP/1.1", home, home)
+        assert songs_known(home).len() == 2 && still.status == "200 OK"
+        for line in ["GET /remove?v=bbbbbbbbbbb HTTP/1.1", "GET /notes/../left.json HTTP/1.1", "GET /../../etc/passwd HTTP/1.1", "GET /add?v=ddddddddddd HTTP/1.1", "POST /add?v=../x HTTP/1.1", "GET", ""] {
             let (reply, want) = answer_phone(line, home, home)
             assert reply.status == "404 Not Found" && want.is_none()
         }

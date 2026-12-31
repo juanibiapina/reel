@@ -296,7 +296,7 @@ fn practice_controls(mut v: ui.View<Msg>, s: App, w: f32) {
     let p = s.practice
     v.row("controls", ui.Box { h: .Fixed(CONTROLS), align: .Center, gap: 16.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
         v.row("now", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-            let room = (w - 500.0).max(60.0)
+            let room = (w - 530.0).max(60.0)
             let says = fitted(mut v, p.says(s.play.held), 13.0, ui.FACE_SEMIBOLD, room)
             let taken = v.measure_text(says, ui.Font.sized(13.0, ui.FACE_SEMIBOLD))
             v.text_box("says", says, .Hug, .Hug, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, 0.95))
@@ -310,6 +310,8 @@ fn practice_controls(mut v: ui.View<Msg>, s: App, w: f32) {
         let part = if p.from is .Some(from) { if p.to is .Some(to) { "${clock(from)}–${clock(to)}" } else { "${clock(from)} to here" } } else { "Repeat" }
         small_button(mut v, "repeat", if p.from.is_none() { "Repeat from here" } else if p.to.is_none() { "Repeat up to here" } else { "Stop repeating" }, "repeat", part, p.from.is_some(), .Repeat)
         small_button(mut v, "sound", if p.quiet { "Sound of the video" } else { "Silence the video" }, if p.quiet { "speaker.slash" } else { "speaker.wave.2" }, "", !p.quiet, .Quiet)
+        let sent = if s.video is .Some(video) { video.id == s.sent } else { false }
+        small_button(mut v, "phone", if sent { "It is on the phone" } else { "Send to the phone" }, if sent { "checkmark" } else { "iphone" }, "", sent, .ToPhone)
     }
 }
 
@@ -512,6 +514,15 @@ test "in full screen the picture leaves room for the keyboard, and its controls 
             w.input_with(mut s, ev, { s, mut v => draw(.Cover, s, mut v) }, { mut s, move msg, move cmds => on(mut s, move msg, mut cmds); move cmds })
         }
         assert s.practice.hands is .Left && !s.tap_waits
+    }
+}
+
+test "the open video is sent to the phone with its name" {
+    provide { Av } {
+        let s = open_app()
+        s.video = .Some(Video { id: "dQw4w9WgXcQ", title: "Song", channel: "Rick" })
+        let _ = told(mut s, .ToPhone)
+        assert s.to_phone.len() == 1 && s.to_phone[0].title == "Song" && s.sent == "dQw4w9WgXcQ"
     }
 }
 

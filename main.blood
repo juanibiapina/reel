@@ -17,7 +17,7 @@ enum Msg {
     /// The pointer over the bar's line, as a part of the video, or gone from it.
     Peek(Option<f64>)
     // The panel beside the video
-    Panel, Tab(Tab), Rate(Rating), CopyLink, Follow(str), Shelves, SaveTo(str)
+    Panel, Tab(Tab), Rate(Rating), CopyLink, ToPhone, Follow(str), Shelves, SaveTo(str)
     ScrollTranscript(f32), FollowTranscript
     // The piano: on or off, the hands to play, the speed, a part to repeat, the video's sound, and a chord on or back
     Piano(bool), Play(Hands), Pace(u64), Repeat, Quiet, FindNotes, StepChord(bool)
@@ -117,6 +117,9 @@ struct App {
     // Sent to the workers after each turn
     asks: Vec<Ask> = []
     songs: Vec<Song> = []
+    /// Videos to put on the phone, and the last one that was.
+    to_phone: Vec<Video> = []
+    sent: str = ""
     jobs: Vec<Job> = []
     /// For workers of their own, so checking the channels never holds up a page.
     quiet: Vec<Job> = []
@@ -332,6 +335,11 @@ fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Av } {
         .StepChord(on) => s.step_practice(on)
         .Rate(to) => s.rate(to)
         .CopyLink => if s.video is .Some(video) { Av.copy("https://youtu.be/${video.id}"); s.beside.note = "Link copied." }
+        .ToPhone => if s.video is .Some(video) {
+            s.to_phone.push(video.clone())
+            s.sent = video.id.clone()
+            s.beside.note = "Sent to the phone."
+        }
         .Follow(url) => match video_id(url) { .Some(id) if url.contains("youtu") => cmds.send(.Open(Video { id })), _ => Av.browser(url) }
         .Shelves => {
             s.beside.choosing = !s.beside.choosing
@@ -595,7 +603,7 @@ fn see_window(mut s: App, mut r: ui.app.Runner<Win, Msg>) {
     }
 }
 
-fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, songs: std.sync.Channel<Song>, calls: std.sync.Channel<Call>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
+fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.sync.Channel<Ask>, songs: std.sync.Channel<Song>, wanted: std.sync.Channel<str>, calls: std.sync.Channel<Call>, thumbs: std.sync.Channel<str>, news: std.sync.Channel<News>, signed_in: bool, listener: std.os.Fd) needs { Av, Net, std.sys.Unix, std.sys.Net, std.sys.Env, std.sys.Fs, ui.WindowHost } {
     let s = App { tick_fd: Av.tick_fd(), control_fd: listener.borrow().raw_fd(), home: std.sys.Env.var("HOME") ?? "", signed_in, silent: std.sys.Env.var("REEL_SILENT").is_some() }
     s.marks = load_marks(s.home)
     s.found = load_perspectives(s.home)
@@ -633,6 +641,10 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.s
         for job in std.mem.take(mut s.jobs) { let _ = jobs.send(job.clone()) }
         for job in std.mem.take(mut s.quiet) { let _ = quiet.send(job.clone()) }
         for ask in std.mem.take(mut s.asks) { let _ = asks.send(ask.clone()) }
+        for video in std.mem.take(mut s.to_phone) {
+            put_on_phone(s.home, video.id, video.title, video.channel)
+            let _ = wanted.send(video.id.clone())
+        }
         for song in std.mem.take(mut s.songs) { let _ = songs.send(song.clone()) }
         for id in std.mem.take(mut s.wanted) { let _ = thumbs.send(id.clone()) }
         // The page draws the video by itself. The display's clock is only for reel's own motion.
@@ -684,7 +696,7 @@ pub fn main() -> u8 {
             let o = fork { work_piano(songs, news, home, login_shell) }
             let p = fork { work_phone(home, wanted, port) }
             let q = fork { work_wanted(home, wanted, login_shell) }
-            window(jobs, quiet, asks, songs, calls, thumbs, news, signed_in, listener)
+            window(jobs, quiet, asks, songs, wanted, calls, thumbs, news, signed_in, listener)
             jobs.close()
             quiet.close()
             asks.close()

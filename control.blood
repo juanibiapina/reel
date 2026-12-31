@@ -17,6 +17,7 @@ reel controls the reel app, and opens it when it isn't running.
   reel seek +30 | -30 | 1:23
   reel full [on|off]        full screen
   reel panel [on|off|TAB]   beside the video: comments, transcript, chapters, about or related
+  reel phone                send the video to the piano app on the phone
   reel like [on|off]        the video
   reel piano [on|off]       the video waits at each chord for a MIDI piano to play it
   reel piano left|right|both|50|75|100|repeat   the hands, the speed in percent, a part from here and then up to here
@@ -223,6 +224,7 @@ fn understand(s: App, words: Vec<str>) -> Answer {
             "repeat" => if s.practicing() { .Do(.Repeat) } else { .No("Turn the piano on first.") }
             _ => .No("The piano is on, off, left, right, both, 50, 75, 100 or repeat.")
         } }
+        "phone" => if watching { .Do(.ToPhone) } else { idle }
         "like" => {
             let .Some(d) = s.beside.details else { return if watching { .No("YouTube hasn't said anything about this video yet.") } else { idle } }
             let liked = d.rating is .Like

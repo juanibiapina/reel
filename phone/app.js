@@ -35,7 +35,12 @@ function draw() {
     words.append(title, about)
     open.append(image, words)
     open.onclick = () => song.state === 'failed' ? add(song.id) : play(song)
-    row.append(open)
+    const away = document.createElement('button')
+    away.className = 'away'
+    away.setAttribute('aria-label', `Delete ${title.textContent}`)
+    away.append($('bin').content.cloneNode(true))
+    away.onclick = () => { if (confirm(`Delete “${title.textContent}” from the phone?`)) remove(song.id) }
+    row.append(open, away)
     return row
   }))
 }
@@ -47,9 +52,15 @@ async function refresh() {
       if (!r.ok) break
       save('waiting', saved('waiting', []).filter((x) => x !== id))
     }
+    for (const id of saved('gone', [])) {
+      const r = await ask(`/remove?v=${id}`, { method: 'POST' })
+      if (!r.ok) break
+      save('gone', saved('gone', []).filter((x) => x !== id))
+    }
     const r = await ask('/songs.json')
     if (!r.ok) throw new Error(r.status)
-    songs = await r.json()
+    const gone = saved('gone', [])
+    songs = (await r.json()).filter((s) => !gone.includes(s.id))
     save('songs', songs)
     reached = true
     // Every song is kept, so that none needs the Mac at the piano.
@@ -60,8 +71,20 @@ async function refresh() {
 }
 
 function add(id) {
+  save('gone', saved('gone', []).filter((x) => x !== id))
   save('waiting', [...new Set([id, ...saved('waiting', [])])])
   draw()
+  refresh()
+}
+
+// Without the Mac it goes from here at once, and from there later.
+async function remove(id) {
+  save('waiting', saved('waiting', []).filter((x) => x !== id))
+  save('gone', [...new Set([...saved('gone', []), id])])
+  songs = songs.filter((s) => s.id !== id)
+  save('songs', songs)
+  draw()
+  await (await caches.open('notes')).delete(`/notes/${id}`)
   refresh()
 }
 
@@ -109,6 +132,7 @@ function listen() {
     if (data & 128) press(pitch)
     else down.delete(pitch)
   }
+  line.addEventListener('songs', refresh)
   line.addEventListener('piano', ({ data }) => { heard = performance.now(); piano = data; down.clear(); tellDevice() })
 }
 

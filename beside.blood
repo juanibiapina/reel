@@ -260,6 +260,7 @@ fn about_video(mut v: ui.View<Msg>, s: App, d: Details, w: f32) {
                 tool_button(mut v, "save", "Save to a playlist", "bookmark", s.beside.choosing, "Save", .Shelves)
             }
             tool_button(mut v, "copy", "Copy the link", "link", false, "Copy link", .CopyLink)
+            tool_button(mut v, "phone", "Send to the phone", if s.sent == d.id { "checkmark" } else { "iphone" }, s.sent == d.id, "", .ToPhone)
         }
         if s.beside.choosing { shelf_list(mut v, s) }
         if !s.beside.note.is_empty() { v.text_box("note", s.beside.note, .Fill, .Hug, text_style(mut v, 12.0, ui.FACE_MEDIUM, 0.8)) }

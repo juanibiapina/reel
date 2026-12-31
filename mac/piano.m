@@ -165,6 +165,9 @@ void reel_phone_listen(int32_t fd) {
     });
 }
 
+// Tells the phones that their songs are not what they were.
+void reel_phone_songs(void) { dispatch_async(phone_line(), ^{ tell_phones(@"event: songs\ndata: .\n\n"); }); }
+
 // The whole sound of a file, one channel at 16 kHz as the network wants it. Holds it until reel_fetch_free.
 uint64_t reel_sound(const uint8_t *path, size_t len, uint64_t *count) {
     @autoreleasepool {
