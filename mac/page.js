@@ -57,8 +57,10 @@
     // Playing along on a piano: the video stops at `hold` by itself, and goes on once that is moved. To reel it
     // plays all the while, and only waits.
     hold: null, held: false, pace: 1,
+    // Where a seek goes, until it is there. Until then the video still says the old time, and a pause would cancel it.
+    goal: null, goal_at: 0,
     play(on) { reel.want = on; if (on && hushed) unhush(); if (reel.held) { if (!on) tick(); return; } const p = player(), v = video(); if (v) { if (on && p && p.playVideo && over(p, v)) p.playVideo(); else if (on) v.play(); else v.pause(); } },
-    seek(t) { const p = player(); if (p && p.seekTo) p.seekTo(t, true); settled = true; },
+    seek(t) { const p = player(); if (p && p.seekTo) { reel.goal = t; reel.goal_at = performance.now(); p.seekTo(t, true); } settled = true; },
   };
   // YouTube's apps for a TV can't post comments, so this does it the way this page would.
   reel.post = async (way, body) => {
@@ -178,6 +180,10 @@
     if (reel.hold === null && !reel.held) return;
     const v = video();
     if (!v || hushed) return;
+    if (reel.goal !== null) {
+      if ((v.seeking || Math.abs(v.currentTime - reel.goal) > 1) && performance.now() - reel.goal_at < 10000) return;
+      reel.goal = null;
+    }
     if (reel.hold !== null && v.currentTime >= reel.hold) {
       if (!v.paused) { reel.held = true; v.pause(); tick('held'); }
     } else if (reel.held) {
