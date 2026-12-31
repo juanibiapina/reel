@@ -5,6 +5,7 @@
 #import <CoreMIDI/CoreMIDI.h>
 #import <CoreML/CoreML.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -24,6 +25,7 @@ static MIDIPortRef port;
 // The phones that listen, each by a connection that stays open. They hear of a key from CoreMIDI's own thread, as
 // it matters how soon. Everything about them happens on one queue.
 static int phones[4], phone_count;
+static atomic_bool phone_plays;
 static NSString *phone_piano;
 
 static dispatch_queue_t phone_line(void) {
@@ -48,6 +50,9 @@ static void tell_phones(NSString *text) {
 
 static void key_moved(uint8_t pitch, bool down) {
     dispatch_async(phone_line(), ^{ if (phone_count) tell_phones([NSString stringWithFormat:@"data: %d\n\n", pitch | (down ? 128 : 0)]); });
+    // Somebody playing by the phone doesn't want the video on the Mac to play along. A key that goes up is still told,
+    // or it would stay down there.
+    if (down && phone_plays) return;
     os_unfair_lock_lock(&keys_lock);
     if (keys_in - keys_out < sizeof keys) keys[keys_in++ % sizeof keys] = pitch | (down ? 128 : 0);
     os_unfair_lock_unlock(&keys_lock);
@@ -133,6 +138,7 @@ void reel_phone_listen(int32_t fd) {
         // The oldest is most likely a phone that left without a word.
         if (phone_count == 4) { close(phones[0]); memmove(phones, phones + 1, 3 * sizeof *phones); phone_count--; }
         phones[phone_count++] = own;
+        phone_plays = true;
         phone_piano = nil;
         if (beat) return;
         awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated | NSActivityLatencyCritical reason:@"A phone listens to the piano"];
@@ -148,6 +154,7 @@ void reel_phone_listen(int32_t fd) {
                 }
                 tell_phones(@"data: .\n\n");
                 if (phone_count) return;
+                phone_plays = false;
                 dispatch_source_cancel(beat);
                 beat = nil;
                 [NSProcessInfo.processInfo endActivity:awake];
