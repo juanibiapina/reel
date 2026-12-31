@@ -157,12 +157,12 @@ fn download(video: str, form: str, folder: str, name: str, login_shell: str) -> 
 /// Fewer than this in a whole video is something else that rang like a piano.
 const FEWEST: u64 = 12
 
-/// Finds the notes of one song, telling what it has as it goes. `tell_sheet` answers whether to go on.
-fn learn(song: Song, home: str, login_shell: str, tell_sheet: |Sheet| -> bool) -> Result<bool, str> needs { Net, Ear, std.sys.Process, std.sys.Fs } {
+/// Finds the notes of one song, telling what it has as it goes. `place` keeps the files of two at once apart. `tell_sheet` answers whether to go on.
+fn learn(song: Song, home: str, login_shell: str, place: str, tell_sheet: |Sheet| -> bool) -> Result<bool, str> needs { Net, Ear, std.sys.Process, std.sys.Fs } {
     let kept = sheet_path(home, song.video)
     let sheet = try { std.json.decode<Sheet>(std.sys.Fs.read_text(kept)?)? } catch { _ => Sheet {} }
     if !sheet.known.is_empty() { let _ = tell_sheet(sheet); return .Ok(true) }
-    let folder = "${home}/Library/Caches/com.juanibiapina.reel.piano"
+    let folder = "${home}/Library/Caches/com.juanibiapina.reel.piano/${place}"
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return .Err("There is no place for the video's sound.") }
     let file = "${folder}/sound.m4a"
     if download(song.video, "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/best[ext=mp4]", folder, "sound.m4a", login_shell) is .Err(why) { return .Err(why) }
@@ -211,7 +211,7 @@ fn work_piano(songs: std.sync.Channel<Song>, news: std.sync.Channel<News>, home:
     loop {
         let song = if std.mem.take(mut next) is .Some(x) { x } else { songs.recv() catch { _ => break } }
         if song.video.is_empty() { continue }
-        let went = learn(song, home, login_shell) { sheet =>
+        let went = learn(song, home, login_shell, "window") { sheet =>
             tell(news, .Sheet { video: song.video.clone(), sheet: sheet.clone() })
             while songs.try_recv() is .Ok(x) { next = .Some(x) }
             next.is_none() && !std.tasks.scope_cancelled()
@@ -225,7 +225,7 @@ fn print_notes(video: str, home: str, login_shell: str) -> u8 needs { Net, Ear, 
     let last = Sheet {}
     let began = std.perf.now_ns()
     let first: u64 = 0
-    let went = learn(Song { video: video.clone(), from: 0.0 }, home, login_shell) { sheet => if first == 0 { first = std.perf.now_ns() }; last = sheet.clone(); true }
+    let went = learn(Song { video: video.clone(), from: 0.0 }, home, login_shell, "command") { sheet => if first == 0 { first = std.perf.now_ns() }; last = sheet.clone(); true }
     if went is .Err(why) { std.sys.Stdio.eprintln(why); return 1 }
     for n in last.notes { print("${n.at}\t${n.end}\t${if n.left { "L" } else { "R" }}\t${note_name(n.pitch)}\t${n.pitch}\n") }
     std.sys.Stdio.eprintln("the first after ${(first - began) / 1_000_000} ms, all after ${(std.perf.now_ns() - began) / 1_000_000} ms")

@@ -8,6 +8,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Transcript:** what is said, beside the video, going along with it. Click a line to go there. Scroll away to read on, and *Back to now* returns.
 - **Related, as a scientist means it:** videos that dispute the one you watch, tested what it says, or see it from another field, each with its reason and opened where it matters. YouTube's recommendations have no part in it. [pi](https://pi.dev) looks for them when you ask, searching and reading transcripts through reel, while you keep watching, and reel keeps what it finds.
 - **Play along on a piano:** plug in a MIDI piano and press P on any piano video. It stops just before each chord, so you hear nothing of it until you play it, and doesn't stop at all when you play a little ahead. The notes come down to a keyboard under the picture, blue for the left hand and orange for the right. Practice one hand, slow it down, or repeat a part. reel hears the notes in the video's sound, and in a tutorial with falling notes it also reads them and the hands off the picture. It starts after about ten seconds the first time, and at once from then on.
+- **The piano on your phone:** a web app with only the falling notes and the keys, for a phone on the music stand with the piano plugged into it. Share a video to it from YouTube, and the song is there about a minute later, also without the Mac.
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
 - **Account:** reel is for one signed in person. You sign in once, on Google's own page, and the player, the lists and the comments all use that login. It stays in reel's own WebKit store, apart from your browsers. When Google wants a new sign in, the lists show a button for it. `reel signout` forgets it.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
@@ -50,6 +51,16 @@ reel status --json
 
 A command that can't be done says why on stderr and exits with 1.
 
+## On the phone
+
+Reel answers the phone app on port 47321 of this Mac only. Tailscale takes it to your own devices, over HTTPS, without which Chrome lets no page hear a MIDI piano:
+
+```sh
+tailscale serve --bg 47321    # once; it stays, and prints the address
+```
+
+Open the address in Chrome on the phone and choose *Install app* in its menu. New songs need Reel open on the Mac. The songs already there don't.
+
 ## Settings
 
 `~/.config/reel/settings.toml`, or under `$XDG_CONFIG_HOME`. The app only reads it, so it can live in version control; Juan's is in his dotfiles. Every key is optional. `reel settings` prints the ones in effect and names anything wrong with the file, and `reel reload` applies a change. `settings.blood` says what each key means.
@@ -83,6 +94,7 @@ reel --notes e4TFD2PfVPw           # the notes the piano in a video plays
 | `perspectives.md`, `perspectives.ts` | what pi is asked, and the only two tools it gets |
 | `notes.blood` | the notes a piano video plays, by their sound |
 | `sight.blood` | the notes a tutorial shows, by its picture |
+| `phone.blood`, `phone/` | what the phone asks for, and its web app (`bun test ./phone`) |
 | `practice.blood` | playing along: where the video stops, and the keyboard |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |

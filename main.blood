@@ -658,6 +658,8 @@ pub fn main() -> u8 {
         let quiet = std.sync.Channel.new<Job>(0)
         let asks = std.sync.Channel.new<Ask>(0)
         let songs = std.sync.Channel.new<Song>(0)
+        let wanted = std.sync.Channel.new<str>(0)
+        let port = std.num.parse_u64(std.sys.Env.var("REEL_PHONE_PORT") ?? "") catch { _ => PHONE_PORT }
         let calls = std.sync.Channel.new<Call>(0)
         let thumbs = std.sync.Channel.new<str>(0)
         let news = std.sync.Channel.new<News>(0)
@@ -680,11 +682,14 @@ pub fn main() -> u8 {
             let m = fork { work_calls(calls) }
             let n = fork { work_calls(calls) }
             let o = fork { work_piano(songs, news, home, login_shell) }
+            let p = fork { work_phone(home, wanted, port) }
+            let q = fork { work_wanted(home, wanted, login_shell) }
             window(jobs, quiet, asks, songs, calls, thumbs, news, signed_in, listener)
             jobs.close()
             quiet.close()
             asks.close()
             songs.close()
+            wanted.close()
             calls.close()
             thumbs.close()
             std.tasks.Task.cancel(move a)
@@ -702,6 +707,8 @@ pub fn main() -> u8 {
             std.tasks.Task.cancel(move m)
             std.tasks.Task.cancel(move n)
             std.tasks.Task.cancel(move o)
+            std.tasks.Task.cancel(move p)
+            std.tasks.Task.cancel(move q)
         }
         std.sys.Net.close_quiet(move listener)
         std.sys.Fs.remove(socket_path()) catch { std.sys.IoError { .. } => {} }
@@ -709,6 +716,7 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move quiet)
         std.sync.Channel.release(move asks)
         std.sync.Channel.release(move songs)
+        std.sync.Channel.release(move wanted)
         std.sync.Channel.close_drain(move calls) { move call => hang_up(move call) }
         std.sync.Channel.release(move thumbs)
         std.sync.Channel.release(move news)

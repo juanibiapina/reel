@@ -17,7 +17,8 @@ blood build reel.main -o "$app/Contents/MacOS/reel" >/dev/null
 cp mac/Info.plist "$app/Contents/Info.plist"
 # The network that hears the piano is made once, which takes a minute and a download of 172 MB.
 [ -d build/Piano.mlpackage ] || uv run -q mac/piano.py build/Piano.mlpackage
-cp -R mac/Reel.icns perspectives.md perspectives.ts build/Piano.mlpackage "$app/Contents/Resources/"
+cp -R phone mac/Reel.icns perspectives.md perspectives.ts build/Piano.mlpackage "$app/Contents/Resources/"
+rm "$app/Contents/Resources/phone/practice.test.js"
 plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
 
 # macOS ties permissions to a signature, so sign with the certificate Juan's other apps use
@@ -31,7 +32,7 @@ if [ "${1:-}" = --test ]; then
   data="$PWD/build/test"
   mkdir -p "$data/Library/Caches" "$data/Library/Application Support/reel"
   HOME="$data" "$app/Contents/MacOS/reel" quit 2>/dev/null || true
-  open -g -j -n --env HOME="$data" --env XDG_CONFIG_HOME="$data/.config" --env REEL_SILENT=1 "$app"
+  open -g -j -n --env HOME="$data" --env XDG_CONFIG_HOME="$data/.config" --env REEL_SILENT=1 --env REEL_PHONE_PORT=47322 "$app"
   echo "$app"
   exit
 fi

@@ -1,0 +1,159 @@
+/// The page for a phone on the piano: only the falling notes and the keys, with no video. The phone has the piano
+/// plugged in itself and keeps the songs, so it asks reel for nothing while somebody plays. It is answered on this
+/// Mac alone, and `tailscale serve` takes it from there to the person's own devices.
+namespace reel
+
+/// What is known of a song besides its notes. `added` counts up, so the newest comes first.
+@derive(Eq, Show, std.Json)
+struct About { title: str = "", channel: str = "", added: u64 = 0, trouble: str = "" }
+
+@derive(Eq, Show, std.Json)
+struct SongRow { id: str, title: str, channel: str, state: str, trouble: str }
+
+@derive(Eq, Show)
+struct Reply { status: str = "200 OK", form: str = "application/json", body: Vec<u8> = [] }
+
+const PHONE_PORT: u64 = 47321
+/// A request is a line and some headers.
+const LONGEST_REQUEST: u64 = 65536
+
+/// What the page is made of, by the address it is asked under.
+const PHONE_FILES: [(str, str, str); 8] = [
+    ("/", "index.html", "text/html; charset=utf-8")
+    ("/app.js", "app.js", "text/javascript")
+    ("/practice.js", "practice.js", "text/javascript")
+    ("/sw.js", "sw.js", "text/javascript")
+    ("/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json")
+    ("/icon-192.png", "icon-192.png", "image/png")
+    ("/icon-512.png", "icon-512.png", "image/png")
+    ("/icon-mask.png", "icon-mask.png", "image/png")
+]
+
+fn about_path(home: str, video: str) -> str { "${home}/Library/Application Support/reel/phone/${video}.json" }
+
+fn load_about(home: str, video: str) -> Option<About> needs { std.sys.Fs } {
+    try { Option<About>.Some(std.json.decode<About>(std.sys.Fs.read_text(about_path(home, video))?)?) } catch { _ => Option<About>.None }
+}
+
+/// The videos a folder has a file for.
+fn videos_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let files = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return out }
+    for f in files { if f.name.ends_with(".json") && video_id(f.name[0..f.name.len() - 5].clone()) is .Some(id) && f.name.len() == 16 { out.push(id) } }
+    out
+}
+
+/// Every song, the newest first.
+fn songs_known(home: str) -> Vec<SongRow> needs { std.sys.Fs } {
+    let base = "${home}/Library/Application Support/reel"
+    let heard = videos_in("${base}/piano")
+    let ids = videos_in("${base}/phone")
+    for id in heard { if !ids.contains(id) { ids.push(id.clone()) } }
+    let all: Vec<(u64, SongRow)> = []
+    for id in ids {
+        let about = load_about(home, id) ?? About {}
+        let state = if heard.contains(id) { "ready" } else if about.trouble.is_empty() { "coming" } else { "failed" }
+        all.push((about.added, SongRow { id: id.clone(), title: about.title.clone(), channel: about.channel.clone(), state: state.clone(), trouble: about.trouble.clone() }))
+    }
+    all.sort_by({ (a: (u64, SongRow), b: (u64, SongRow)) -> Ordering => b.0.cmp(a.0) })
+    [x.1.clone() for x in all]
+}
+
+/// The first line of a request, as what to do and with what.
+fn read_request(line: str) -> (str, str, str) {
+    let words = line.split(" ")
+    if words.len() < 2 { return ("", "", "") }
+    let parts = words[1].split("?")
+    (words[0].clone(), parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "" })
+}
+
+fn not_found() -> Reply { Reply { status: "404 Not Found", form: "text/plain", body: std.bytes.of_str("There is nothing here.") } }
+
+/// Answers a request, and says which video to go through because of it.
+fn answer_phone(line: str, home: str, files: str) -> (Reply, Option<str>) needs { Net, std.sys.Fs } {
+    let (verb, path, query) = read_request(line)
+    if verb == "GET" {
+        for (at, file, form) in PHONE_FILES {
+            if at == path { return (Reply { form: form.clone(), body: std.sys.Fs.read("${files}/${file}") catch { std.sys.IoError { .. } => return (not_found(), .None) } }, .None) }
+        }
+        if path == "/songs.json" { return (Reply { body: std.bytes.of_str(std.json.encode(songs_known(home))) }, .None) }
+        if path.starts_with("/notes/") && video_id(path[7..path.len()].clone()) is .Some(id) {
+            return (Reply { body: std.sys.Fs.read(sheet_path(home, id)) catch { std.sys.IoError { .. } => return (not_found(), .None) } }, .None)
+        }
+        return (not_found(), .None)
+    }
+    let .Some(id) = (if query.starts_with("v=") { video_id(query[2..query.len()].clone()) } else { Option<str>.None }) else { return (not_found(), .None) }
+    if verb == "POST" && path == "/add" {
+        let about = load_about(home, id) ?? About {}
+        about.trouble = ""
+        about.added = 1
+        for x in videos_in("${home}/Library/Application Support/reel/phone") { if load_about(home, x) is .Some(o) && o.added >= about.added { about.added = o.added + 1 } }
+        let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
+        return (Reply { body: std.bytes.of_str("{}") }, .Some(id))
+    }
+    (not_found(), .None)
+}
+
+/// Answers one request after another. Each takes a moment, as the notes are found elsewhere.
+fn work_phone(home: str, wanted: std.sync.Channel<str>, port: u64) needs { Net, std.sys.Net, std.sys.Fs, std.sys.Process } {
+    let app = try { std.path.parent(std.path.parent(std.sys.Process.self_path()?)?)? } catch { _ => return }
+    // Another reel has it, such as the one in use while a copy is tested.
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return }
+    for song in songs_known(home) { if song.state == "coming" || song.title.is_empty() { let _ = wanted.send(song.id.clone()) } }
+    loop {
+        if std.tasks.scope_cancelled() { break }
+        let caller = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
+        let request = std.bytes.Bytes.new()
+        let whole = true
+        while request.len() < LONGEST_REQUEST && !(request.to_str() ?? "").contains("\r\n\r\n") {
+            let n = std.sys.Net.recv(caller, mut request) catch { std.sys.IoError { .. } => 0 }
+            if n == 0 { whole = false; break }
+        }
+        if whole {
+            let (reply, want) = answer_phone((request.to_str() ?? "").lines()[0], home, "${app}/Resources/phone")
+            if want is .Some(id) { let _ = wanted.send(id) }
+            let head = "HTTP/1.1 ${reply.status}\r\nContent-Type: ${reply.form}\r\nContent-Length: ${reply.body.len()}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            try { std.sys.Net.send(caller, std.bytes.of_str(head))?; std.sys.Net.send(caller, reply.body)? } catch { std.sys.IoError { .. } => {} }
+        }
+        std.sys.Net.close_quiet(move caller)
+    }
+    std.sys.Net.close_quiet(move listener)
+}
+
+/// Finds the name and the notes of each video the phone wants, one at a time.
+fn work_wanted(home: str, wanted: std.sync.Channel<str>, login_shell: str) needs { Net, Ear, std.sys.Fs, std.sys.Process } {
+    loop {
+        let id = wanted.recv() catch { _ => break }
+        let about = load_about(home, id) ?? About {}
+        if about.title.is_empty() {
+            let found = try { fetch_details(id, Locale {})? }
+            if move found is .Ok(d) { about.title = d.title.clone(); about.channel = d.channel.name.clone() }
+        }
+        let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
+        let went = learn(Song { video: id.clone(), from: 0.0 }, home, login_shell, "phone") { _ => !std.tasks.scope_cancelled() }
+        // Quitting is no trouble with the song. It is gone through again the next time.
+        if went is .Err(why) && !std.tasks.scope_cancelled() && load_about(home, id).is_some() {
+            about.trouble = why
+            let _ = Net.keep(about_path(home, id), std.bytes.of_str(std.json.encode(about)))
+        }
+    }
+}
+
+test "the phone gets the songs newest first, their notes, and nothing else of this Mac" {
+    provide { std.sys.Host, Net } {
+        let dir = std.r#test.TempDir.with_prefix("reel-phone")?
+        let home = dir.path().clone()
+        let _ = Net.keep(sheet_path(home, "aaaaaaaaaaa"), std.bytes.of_str("{\"notes\":[],\"known\":[true]}"))
+        let (_, first) = answer_phone("POST /add?v=bbbbbbbbbbb HTTP/1.1", home, home)
+        let (_, second) = answer_phone("POST /add?v=ccccccccccc HTTP/1.1", home, home)
+        assert first == .Some("bbbbbbbbbbb") && second == .Some("ccccccccccc")
+        assert [(s.id.clone(), s.state.clone()) for s in songs_known(home)] == [("ccccccccccc", "coming"), ("bbbbbbbbbbb", "coming"), ("aaaaaaaaaaa", "ready")]
+        let (notes, _) = answer_phone("GET /notes/aaaaaaaaaaa HTTP/1.1", home, home)
+        assert notes.status == "200 OK" && notes.body.len() > 0
+        for line in ["GET /notes/../left.json HTTP/1.1", "GET /../../etc/passwd HTTP/1.1", "GET /add?v=ddddddddddd HTTP/1.1", "POST /add?v=../x HTTP/1.1", "GET", ""] {
+            let (reply, want) = answer_phone(line, home, home)
+            assert reply.status == "404 Not Found" && want.is_none()
+        }
+        dir.close()?
+    }
+}
