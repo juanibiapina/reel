@@ -52,7 +52,7 @@ A command that can't be done says why on stderr and exits with 1.
 
 ## Build
 
-Needs Blood and the Xcode Command Line Tools. The Related tab also needs pi, signed in.
+Needs Blood and the Xcode Command Line Tools. The Related tab also needs pi, signed in. The piano's notes need yt-dlp, and `./app.sh` makes the network that hears them with uv, the first time only.
 
 ```sh
 blood test
@@ -62,6 +62,7 @@ blood test
 reel --preview /tmp 'some words'   # the screens as PNGs, from a real search and your account
 reel --save history answer.json    # YouTube's answer for a page of your account
 reel --parse answer.json           # the videos in a saved answer
+reel --notes e4TFD2PfVPw           # the notes the piano in a video plays
 ```
 
 ## Where things are
@@ -76,11 +77,15 @@ reel --parse answer.json           # the videos in a saved answer
 | `transcript.blood` | what is said in the video, and the list that goes along with it |
 | `perspectives.blood` | other views on a video: running pi, and the list of what it found |
 | `perspectives.md`, `perspectives.ts` | what pi is asked, and the only two tools it gets |
+| `notes.blood` | the notes a piano video plays, by their sound |
+| `sight.blood` | the notes a tutorial shows, by its picture |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
 | `youtube.blood` | the lists: YouTube's TV API |
 | `work.blood` | the worker threads |
 | `control.blood`, `settings.blood` | the command and the settings file |
 | `mac/web.m`, `mac/page.js` | YouTube's page: the login, the picture, no ads |
+| `mac/piano.m` | MIDI, a video's sound and pictures, and the network that hears the piano |
+| `mac/piano.py` | where that network comes from |
 | `mac/icon.swift` | the scene the icon is rendered from |
 | `mac/host.m` | HTTPS, the display's refresh signal and the window's frame |

@@ -15,7 +15,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build reel.main -o "$app/Contents/MacOS/reel" >/dev/null
 cp mac/Info.plist "$app/Contents/Info.plist"
-cp mac/Reel.icns perspectives.md perspectives.ts "$app/Contents/Resources/"
+# The network that hears the piano is made once, which takes a minute and a download of 172 MB.
+[ -d build/Piano.mlpackage ] || uv run -q mac/piano.py build/Piano.mlpackage
+cp -R mac/Reel.icns perspectives.md perspectives.ts build/Piano.mlpackage "$app/Contents/Resources/"
 plutil -replace CFBundleIdentifier -string "$id" "$app/Contents/Info.plist"
 
 # macOS ties permissions to a signature, so sign with the certificate Juan's other apps use

@@ -1,0 +1,274 @@
+/// Which notes the piano in a video plays. A network hears them in the sound, from where the video is and then
+/// the rest. A tutorial also shows them, and what it shows is what is to be played, so after that
+/// `sight.blood` looks. What was found out is kept, so a video is only gone through once.
+namespace reel
+
+shareable extern service Ear {
+    fn sound(path: [u8], mut count: u64) -> u64 = "reel_sound"
+    fn sound_copy(sound: u64, from: u64, mut out: [f32]) = "reel_sound_copy"
+    fn hear(sound: [f32], mut out: [f32]) -> u64 = "reel_hear"
+    fn sight_open(path: [u8], mut height: u64) -> u64 = "reel_sight_open"
+    fn sight_next(sight: u64, mut out: [u8]) -> f64 = "reel_sight_next"
+}
+
+@derive(Copy, Eq, Show, std.Json)
+struct Note { at: f64, end: f64, pitch: u64, force: f64 = 0.5, left: bool = false }
+
+/// A video to find the notes of, first those from `from` on. Without an id it only stops the one before.
+@derive(Eq, Show)
+struct Song { video: str, from: f64 }
+
+/// The notes known so far, and for which parts of the video, each PART seconds long.
+@derive(Eq, Show, std.Json)
+struct Sheet { notes: Vec<Note> = [], known: Vec<bool> = [] }
+
+const PART: f64 = 5.0
+const HEARD_RATE: u64 = 16000
+/// The network hears ten seconds at once. At the ends it lacks what comes before or after, so only the middle
+/// half counts.
+const WINDOW: u64 = 160000
+const FRAMES: u64 = 1001
+const KEYS: u64 = 88
+const LOWEST: u64 = 21
+
+fn sheet_path(home: str, video: str) -> str { "${home}/Library/Application Support/reel/piano/${video}.json" }
+
+/// The notes struck in the middle of a window that starts at `start` seconds.
+fn read_heard(heard: [f32], start: f64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let held = FRAMES * KEYS
+    for k in 0..KEYS {
+        for i in 250..750u64 {
+            let x = heard[i * KEYS + k]
+            if x <= 0.3 { continue }
+            // The top of a rise and fall is when the key was struck.
+            let rising = x >= heard[(i - 1) * KEYS + k] && heard[(i - 1) * KEYS + k] >= heard[(i - 2) * KEYS + k]
+            let falling = x > heard[(i + 1) * KEYS + k] && heard[(i + 1) * KEYS + k] >= heard[(i + 2) * KEYS + k]
+            if !rising || !falling { continue }
+            let force = heard[2 * held + i * KEYS + k].to_f64()
+            if force < 0.1 { continue }
+            let j = i + 3
+            while j < FRAMES - 1 && heard[held + j * KEYS + k] > 0.1 && !(heard[j * KEYS + k] > 0.3 && heard[j * KEYS + k] > heard[(j + 1) * KEYS + k]) { j += 1 }
+            out.push(Note { at: start + i.to_f64() / 100.0, end: start + j.to_f64() / 100.0, pitch: LOWEST + k, force })
+        }
+    }
+    out
+}
+
+fn by_time(mut notes: Vec<Note>) {
+    notes.sort_by({ (a: Note, b: Note) -> Ordering => if a.at < b.at { Ordering.Less } else if a.at > b.at { Ordering.Greater } else { a.pitch.cmp(b.pitch) } })
+}
+
+/// Adds the notes of one window. One that falls on the seam between two is heard in both.
+fn add_heard(mut notes: Vec<Note>, more: Vec<Note>) {
+    for x in more {
+        let twice = false
+        for y in notes { if y.pitch == x.pitch && (y.at - x.at).abs() < 0.04 { twice = true } }
+        if !twice { notes.push(x) }
+    }
+    by_time(mut notes)
+}
+
+/// Notes this close together are one chord.
+const CHORD: f64 = 0.06
+
+/// Where each chord starts in the notes, and where the last one ends.
+fn chords(notes: Vec<Note>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..notes.len() { if i == 0 || notes[i].at - notes[out[out.len() - 1]].at >= CHORD { out.push(i) } }
+    out.push(notes.len())
+    out
+}
+
+/// One way to have shared out the chords so far: where each hand is, since when, and how hard it was to do.
+@derive(Copy)
+struct Reach { cost: f64 = 0.0, left: f64 = 48.0, left_at: f64 = -1.0, right: f64 = 72.0, right_at: f64 = -1.0, before: u64 = 0, split: u64 = 0 }
+
+/// Shares the notes out between the hands by what is easiest to play: no hand reaches over an octave, jumps far
+/// in little time, or goes past the other.
+fn share_out(mut notes: Vec<Note>) {
+    if notes.is_empty() { return }
+    let at = chords(notes)
+    let ways: Vec<Vec<Reach>> = [[Reach {}]]
+    for c in 0..at.len() - 1 {
+        let pitches: Vec<u64> = [n.pitch for n in notes.slice(at[c], at[c + 1])]
+        pitches.sort()
+        let n = pitches.len()
+        let t = notes[at[c]].at
+        let next: Vec<Reach> = []
+        for split in 0..=n {
+            let own: f64 = 0.0
+            for i in 0..n {
+                let p = pitches[i].to_f64()
+                own += if i < split { (p - 62.0).max(0.0) * 0.7 } else { (62.0 - p).max(0.0) * 0.7 }
+            }
+            for (from, to) in [(0u64, split), (split, n)] {
+                if to <= from { continue }
+                own += ((pitches[to - 1] - pitches[from]).to_f64() - 12.0).max(0.0) * 3.0
+                if to - from > 5 { own += (to - from - 5).to_f64() * 20.0 }
+            }
+            let best = Option<Reach>.None
+            for b in 0..ways[c].len() {
+                let w = ways[c][b]
+                let r = Reach { cost: w.cost + own, before: b, split, ..w }
+                if split > 0 {
+                    let m = (pitches[0] + pitches[split - 1]).to_f64() / 2.0
+                    r.cost += ((m - r.left).abs() - 5.0).max(0.0) / (1.0 + 2.0 * (t - r.left_at).max(0.0))
+                    r.left = m
+                    r.left_at = t
+                }
+                if split < n {
+                    let m = (pitches[split] + pitches[n - 1]).to_f64() / 2.0
+                    r.cost += ((m - r.right).abs() - 5.0).max(0.0) / (1.0 + 2.0 * (t - r.right_at).max(0.0))
+                    r.right = m
+                    r.right_at = t
+                }
+                r.cost += (r.left - r.right).max(0.0) * 0.5
+                if best is .Some(x) && x.cost <= r.cost { continue }
+                best = .Some(r)
+            }
+            if best is .Some(x) { next.push(x) }
+        }
+        ways.push(next)
+    }
+    let last = ways.len() - 1
+    let way: u64 = 0
+    for i in 0..ways[last].len() { if ways[last][i].cost < ways[last][way].cost { way = i } }
+    for back in 0..last {
+        let c = last - 1 - back
+        let split = ways[c + 1][way].split
+        way = ways[c + 1][way].before
+        for i in at[c]..at[c + 1] {
+            let lower: u64 = 0
+            for j in at[c]..at[c + 1] { if notes[j].pitch < notes[i].pitch || (notes[j].pitch == notes[i].pitch && j < i) { lower += 1 } }
+            notes[i].left = lower < split
+        }
+    }
+}
+
+/// Gets one stream of a video as a file. An app isn't given the PATH of a terminal, so the login shell starts
+/// yt-dlp. Fails with what to tell the person.
+fn download(video: str, form: str, path: str, login_shell: str) -> Result<bool, str> needs { std.sys.Process, std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+    let cmd = std.sys.command(login_shell)
+    for a in ["-lc", "exec yt-dlp \"$@\"", "reel", "-q", "--no-warnings", "--no-playlist", "--socket-timeout", "15", "-f", form.clone(), "-o", path.clone(), "--", video.clone()] { cmd.args.push(a.clone()) }
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return .Err("yt-dlp couldn't be started.")
+        std.sys.Nonzero { output } => {
+            let lines = output.stderr.trim().lines()
+            return .Err(if lines.is_empty() { "yt-dlp couldn't get the video's sound." } else { "yt-dlp: ${lines[lines.len() - 1]}" })
+        }
+    }
+    .Ok(true)
+}
+
+/// Fewer than this in a whole video is something else that rang like a piano.
+const FEWEST: u64 = 12
+
+/// Finds the notes of one song, telling what it has as it goes. `tell_sheet` answers whether to go on.
+fn learn(song: Song, home: str, login_shell: str, tell_sheet: |Sheet| -> bool) -> Result<bool, str> needs { Net, Ear, std.sys.Process, std.sys.Fs } {
+    let kept = sheet_path(home, song.video)
+    let sheet = try { std.json.decode<Sheet>(std.sys.Fs.read_text(kept)?)? } catch { _ => Sheet {} }
+    if !sheet.known.is_empty() { let _ = tell_sheet(sheet); return .Ok(true) }
+    let folder = "${home}/Library/Caches/com.juanibiapina.reel.piano"
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return .Err("There is no place for the video's sound.") }
+    let file = "${folder}/sound.m4a"
+    if download(song.video, "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/best[ext=mp4]", file, login_shell) is .Err(why) { return .Err(why) }
+    let count: u64 = 0
+    let sound = Ear.sound(file, mut count)
+    std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => {} }
+    if sound == 0 { return .Err("The video's sound can't be read.") }
+    defer Net.fetch_free(sound)
+
+    let step = PART.to_u64() * HEARD_RATE
+    let parts = (count + step - 1) / step
+    sheet.known = Vec.filled(parts, false)
+    let first = std.num.min((song.from.max(0.0) / PART).to_u64(), parts - 1)
+    let window: Vec<f32> = Vec.filled(WINDOW, 0.0f32)
+    let heard: Vec<f32> = Vec.filled(3 * FRAMES * KEYS, 0.0f32)
+    let lead = step / 2
+    for i in 0..parts {
+        let part = (first + i) % parts
+        if part == 0 {
+            for j in 0..lead { window[j] = 0.0 }
+            Ear.sound_copy(sound, 0, mut window.items.slice_mut(lead, WINDOW))
+        } else { Ear.sound_copy(sound, part * step - lead, mut window) }
+        if Ear.hear(window, mut heard) == 0 { return .Err("The network that hears the piano can't run on this Mac.") }
+        add_heard(mut sheet.notes, read_heard(heard, part.to_f64() * PART - PART / 2.0))
+        share_out(mut sheet.notes)
+        sheet.known[part] = true
+        if !tell_sheet(sheet) { return .Ok(false) }
+    }
+    if sheet.notes.len() < FEWEST { return .Err("There is no piano to hear in this video.") }
+
+    let picture = "${folder}/picture.mp4"
+    if download(song.video, "bestvideo[height<=360][vcodec^=avc1]/bestvideo[height<=480][ext=mp4]", picture, login_shell) is .Ok(_) {
+        if look_at(picture, sheet.notes) is .Some(shown) {
+            sheet.notes = shown
+            let _ = tell_sheet(sheet)
+        }
+        std.sys.Fs.remove(picture) catch { std.sys.IoError { .. } => {} }
+    }
+    let _ = Net.keep(kept, std.bytes.of_str(std.json.encode(sheet)))
+    .Ok(true)
+}
+
+/// One song at a time. A newer one takes the place of the one being gone through.
+fn work_piano(songs: std.sync.Channel<Song>, news: std.sync.Channel<News>, home: str, login_shell: str) needs { Net, Ear, std.sys.Process, std.sys.Fs } {
+    let next = Option<Song>.None
+    loop {
+        let song = if std.mem.take(mut next) is .Some(x) { x } else { songs.recv() catch { _ => break } }
+        if song.video.is_empty() { continue }
+        let went = learn(song, home, login_shell) { sheet =>
+            tell(news, .Sheet { video: song.video.clone(), sheet: sheet.clone() })
+            while songs.try_recv() is .Ok(x) { next = .Some(x) }
+            next.is_none() && !std.tasks.scope_cancelled()
+        }
+        if went is .Err(why) { tell(news, .NoSheet { video: song.video.clone(), why }) }
+    }
+}
+
+/// `reel --notes ID`: what reel finds, one note a line: when, until when, the hand, its name and its number.
+fn print_notes(video: str, home: str, login_shell: str) -> u8 needs { Net, Ear, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let last = Sheet {}
+    let began = std.perf.now_ns()
+    let first: u64 = 0
+    let went = learn(Song { video: video.clone(), from: 0.0 }, home, login_shell) { sheet => if first == 0 { first = std.perf.now_ns() }; last = sheet.clone(); true }
+    if went is .Err(why) { std.sys.Stdio.eprintln(why); return 1 }
+    for n in last.notes { print("${n.at}\t${n.end}\t${if n.left { "L" } else { "R" }}\t${note_name(n.pitch)}\t${n.pitch}\n") }
+    std.sys.Stdio.eprintln("the first after ${(first - began) / 1_000_000} ms, all after ${(std.perf.now_ns() - began) / 1_000_000} ms")
+    0
+}
+
+const NAMES: [str; 12] = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+
+fn note_name(pitch: u64) -> str { "${NAMES[pitch % 12]}${(pitch / 12).to_i64() - 1}" }
+
+test "a key counts where the network is surest that it was struck, and once" {
+    let heard: Vec<f32> = Vec.filled(3 * FRAMES * KEYS, 0.0f32)
+    let k: u64 = 39
+    for (i, x) in [(398u64, 0.2f32), (399, 0.6), (400, 0.9), (401, 0.5), (402, 0.1), (100, 0.9)] { heard[i * KEYS + k] = x }
+    for i in 400..450u64 { heard[(FRAMES + i) * KEYS + k] = 0.8 }
+    heard[(2 * FRAMES + 400) * KEYS + k] = 0.5
+    let notes = read_heard(heard, 10.0)
+    assert notes.len() == 1 && notes[0].pitch == 60 && (notes[0].at - 14.0).abs() < 0.001 && (notes[0].end - 14.5).abs() < 0.011
+    let all = notes.clone()
+    add_heard(mut all, [Note { at: 14.02, end: 14.5, pitch: 60 }, Note { at: 13.0, end: 14.0, pitch: 60 }])
+    assert [n.at < 13.5 for n in all] == [true, false]
+}
+
+test "the hands each keep to their place, also where one goes past middle C" {
+    // A bass with chords over it that climb, under a melody.
+    let notes: Vec<Note> = []
+    for i in 0..5u64 {
+        let t = i.to_f64() * 0.5
+        for p in [48 + i, 55 + i, 60 + i] { notes.push(Note { at: t, end: t + 0.4, pitch: p }) }
+        notes.push(Note { at: t + 0.01, end: t + 0.4, pitch: 79 - i % 3 })
+    }
+    share_out(mut notes)
+    for n in notes { assert n.left == (n.pitch < 70) }
+}
+
+test "notes have the names they have on a piano" {
+    assert note_name(60) == "C4" && note_name(21) == "A0" && note_name(66) == "F♯4"
+}

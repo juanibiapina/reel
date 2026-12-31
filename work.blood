@@ -44,6 +44,9 @@ enum News {
     /// Something about the open video didn't work. The panel had already shown it as done, so `then` finds
     /// out how it is, or `comment` is the one whose like is taken back.
     NotDone { video: str, trouble: Trouble, then: Option<Job>, comment: str }
+    /// The piano's notes in a video, as far as they are known.
+    Sheet { video: str, sheet: Sheet }
+    NoSheet { video: str, why: str }
     /// The channels couldn't be read. The page in view is not to blame.
     NoLibrary { trouble: Trouble }
     Failed { trouble: Trouble }

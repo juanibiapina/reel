@@ -1,0 +1,488 @@
+/// Reads the notes off the picture of a tutorial, where bars fall on a keyboard. Every channel draws its own, so
+/// nothing about the look is known beforehand but the pattern of black keys. What was heard tells the rest:
+/// which octave is where, and which line of the picture the bars cross how long before they sound. When no line
+/// goes along with the sound, it isn't that kind of video.
+namespace reel
+
+const WIDE_PICTURE: u64 = 640
+/// Every how many lines of the picture one is watched.
+const LINE_STEP: u64 = 8
+/// How far a color has to be from what is there at rest.
+const FAR: [u64; 3] = [30, 60, 100]
+
+/// The middle of each of the twelve keys, in white keys from the left edge of C.
+const MIDDLES: [f64; 12] = [0.5, 0.9, 1.5, 2.08, 2.5, 3.5, 3.85, 4.5, 5.0, 5.5, 6.14, 6.5]
+
+fn is_black(pitch: u64) -> bool { match pitch % 12 { 1 | 3 | 6 | 8 | 10 => true, _ => false } }
+
+/// Where the keys are across the picture: the left edge of one of the Cs, and how wide a white key is.
+@derive(Copy, Show)
+struct Board { fit: f64, c: f64, white: f64 }
+
+/// Where white keys show between the black ones, and where the black ones are.
+const LIGHT: [f64; 7] = [0.33, 1.5, 2.67, 3.33, 4.45, 5.55, 6.67]
+const DARK: [f64; 5] = [0.9, 2.08, 3.85, 5.0, 6.14]
+
+/// The points across the picture where a keyboard would be light, then those where it would be dark.
+fn points(c: f64, white: f64) -> (Vec<u64>, u64) {
+    let out: Vec<u64> = []
+    let lights: u64 = 0
+    let first = c - 7.0 * white
+    for x in LIGHT { let p = first + x * white; while p < WIDE_PICTURE.to_f64() - 1.0 { if p >= 0.0 { out.push(p.round().to_u64()) }; p += 7.0 * white } }
+    lights = out.len()
+    for x in DARK { let p = first + x * white; while p < WIDE_PICTURE.to_f64() - 1.0 { if p >= 0.0 { out.push(p.round().to_u64()) }; p += 7.0 * white } }
+    (out, lights)
+}
+
+/// How well a line of the picture is light and dark in those places, 1 at best.
+fn fit_of(line: [f64], at: Vec<u64>, lights: u64) -> f64 {
+    let n = at.len().to_f64()
+    let light = lights.to_f64()
+    let sum: f64 = 0.0
+    let squares: f64 = 0.0
+    let sum_light: f64 = 0.0
+    for i in 0..at.len() {
+        let g = line[at[i]]
+        sum += g
+        squares += g * g
+        if i < lights { sum_light += g }
+    }
+    let deviation = (squares / n - sum / n * (sum / n)).max(0.0).sqrt().max(6.0)
+    (sum_light - sum * light / n) / (deviation * (light * (n - light)).sqrt())
+}
+
+/// The keyboards the picture could show, best first, by dark keys in twos and threes between light ones.
+fn boards(rest: [u8], height: u64) -> Vec<Board> {
+    let lines = height / LINE_STEP
+    let gray: Vec<f64> = []
+    for line in 0..lines {
+        for x in 0..WIDE_PICTURE {
+            let i = (line * LINE_STEP * WIDE_PICTURE + x) * 4
+            gray.push((rest[i].to_u64() + rest[i + 1].to_u64() + rest[i + 2].to_u64()).to_f64() / 3.0)
+        }
+    }
+    let all: Vec<(Board, u64)> = []
+    let white: f64 = 9.0
+    while white < 50.0 {
+        let best = Board { fit: -1.0, c: 0.0, white }
+        let where: u64 = 0
+        for start in 0..(7.0 * white).to_u64() {
+            let (at, lights) = points(start.to_f64(), white)
+            for line in 0..lines {
+                let fit = fit_of(gray[line * WIDE_PICTURE..(line + 1) * WIDE_PICTURE], at, lights)
+                if fit > best.fit { best.fit = fit; best.c = start.to_f64(); where = line }
+            }
+        }
+        all.push((best, where))
+        white *= 1.004
+    }
+    all.sort_by({ (a: (Board, u64), b: (Board, u64)) -> Ordering => if a.0.fit > b.0.fit { Ordering.Less } else if a.0.fit < b.0.fit { Ordering.Greater } else { Ordering.Equal } })
+    let out: Vec<Board> = []
+    for (b, line) in all {
+        if b.fit < 0.8 || out.len() == 3 { break }
+        let known = false
+        for o in out { if (b.white / o.white - 1.0).abs() < 0.03 { known = true } }
+        if known { continue }
+        // The first look starts at an edge of that middle, and each one gets nearer.
+        let mid = b
+        for _ in 0..4u64 { mid = centered(mid, gray[line * WIDE_PICTURE..(line + 1) * WIDE_PICTURE]) }
+        out.push(mid)
+    }
+    out
+}
+
+/// Keys are of one color, so many boards near the best fit as well as it does. The right one is in their middle.
+fn centered(b: Board, line: [f64]) -> Board {
+    let near: Vec<Board> = []
+    let most = b.fit
+    for i in 0..=60u64 {
+        for j in 0..=48u64 {
+            let white = b.white * (1.0 + (i.to_f64() - 30.0) * 0.0005)
+            let c = b.c + (j.to_f64() - 24.0) * 0.25
+            let (at, lights) = points(c, white)
+            let fit = fit_of(line, at, lights)
+            most = most.max(fit)
+            near.push(Board { fit, c, white })
+        }
+    }
+    let n: f64 = 0.0
+    let c: f64 = 0.0
+    let white: f64 = 0.0
+    for x in near { if x.fit >= most - 0.003 { n += 1.0; c += x.c; white += x.white } }
+    Board { fit: most, c: c / n, white: white / n }
+}
+
+/// Something of another color over a key's column for a while. `key` counts from the board's C, an octave higher.
+@derive(Copy)
+struct Bar { key: u64, from: f64, to: f64, blue: u64, green: u64, red: u64 }
+
+/// One line of the picture, looked at with one idea of how far from rest a color has to be.
+struct Row { board: u64, line: u64, far: u64, bars: Vec<Bar> = [], open: Vec<i64> = [] }
+
+struct Eye { height: u64, rest: Vec<u8>, boards: Vec<Board>, rows: Vec<Row> }
+
+/// A key's two edges, inside what a neighbor's bar can cover. Both have to change, and the name of the note
+/// that some write in the middle of a bar doesn't matter.
+fn edges(b: Board, key: u64) -> Option<(u64, u64)> {
+    let middle = b.c + ((key / 12).to_f64() * 7.0 - 7.0 + MIDDLES[key % 12]) * b.white
+    let half = b.white * (if is_black(key) { 0.2 } else { 0.3 })
+    let (l, r) = ((middle - half).round(), (middle + half).round())
+    if l < 1.0 || r > WIDE_PICTURE.to_f64() - 2.0 { .None } else { .Some((l.to_u64(), r.to_u64())) }
+}
+
+/// The most keys a board can have in the picture, with the octave before its first C.
+const SLOTS: u64 = 144
+/// More bars than this on one line is no music.
+const MOST_BARS: u64 = 30000
+
+fn Eye.open(move rest: Vec<u8>, height: u64) -> Eye {
+    let found = boards(rest, height)
+    let rows: Vec<Row> = []
+    for b in 0..found.len() { for line in 0..height / LINE_STEP { for far in FAR { rows.push(Row { board: b, line: line * LINE_STEP, far, open: Vec.filled(SLOTS, -1i64) }) } } }
+    Eye { height, rest, boards: found, rows }
+}
+
+fn apart(a: u8, b: u8) -> u64 { if a > b { (a - b).to_u64() } else { (b - a).to_u64() } }
+
+/// How far the picture is from rest at a place, by the color that changed most.
+fn Eye.change(e: Eye, picture: [u8], i: u64) -> u64 {
+    std.num.max(apart(picture[i], e.rest[i]), std.num.max(apart(picture[i + 1], e.rest[i + 1]), apart(picture[i + 2], e.rest[i + 2])))
+}
+
+fn Eye.see(mut e: Eye, picture: [u8], t: f64) {
+    for b in 0..e.boards.len() {
+        for key in 0..SLOTS {
+            let .Some((l, r)) = edges(e.boards[b], key) else { continue }
+            for line in 0..e.height / LINE_STEP {
+                let base = line * LINE_STEP * WIDE_PICTURE
+                let i = (base + l) * 4
+                let far = std.num.min(e.change(picture, i), e.change(picture, (base + r) * 4))
+                for f in 0..FAR.len() {
+                    let row = (b * (e.height / LINE_STEP) + line) * FAR.len() + f
+                    let open = e.rows[row].open[key]
+                    if far > FAR[f] {
+                        if open < 0 {
+                            if e.rows[row].bars.len() >= MOST_BARS { continue }
+                            e.rows[row].open[key] = e.rows[row].bars.len().to_i64()
+                            e.rows[row].bars.push(Bar { key, from: t, to: t, blue: 0, green: 0, red: 0 })
+                        } else {
+                            // The color a little after the edge, which is often blurred or outlined.
+                            let bar = open.to_u64()
+                            if t - e.rows[row].bars[bar].from < 0.08 || e.rows[row].bars[bar].to == e.rows[row].bars[bar].from {
+                                e.rows[row].bars[bar].blue = picture[i].to_u64()
+                                e.rows[row].bars[bar].green = picture[i + 1].to_u64()
+                                e.rows[row].bars[bar].red = picture[i + 2].to_u64()
+                            }
+                            e.rows[row].bars[bar].to = t
+                        }
+                    } else if open >= 0 { e.rows[row].open[key] = -1 }
+                }
+            }
+        }
+    }
+}
+
+/// How well a row goes along with the sound: how long before a note its bar is there, and how many of the bars
+/// were heard and of the notes were shown.
+@derive(Copy, Show)
+struct Match { lowest: i64 = 0, lag: f64 = 0.0, heard: f64 = 0.0, shown: f64 = 0.0 }
+
+fn Match.both(m: Match) -> f64 { if m.heard + m.shown <= 0.0 { 0.0 } else { 2.0 * m.heard * m.shown / (m.heard + m.shown) } }
+
+const LAG_MOST: f64 = 6.0
+const LAG_LEAST: f64 = -0.3
+/// How far apart a bar and its note may be.
+const CLOSE: f64 = 0.11
+
+/// When each key was heard.
+fn times_of(notes: Vec<Note>) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = [[] for _ in 0..128u64]
+    for n in notes { out[n.pitch].push(n.at) }
+    out
+}
+
+/// The place in `times` of the one nearest to `t`, when it is close.
+fn nearest(times: Vec<f64>, t: f64) -> Option<u64> {
+    let low: u64 = 0
+    let high = times.len()
+    while low < high { let mid = (low + high) / 2; if times[mid] < t { low = mid + 1 } else { high = mid } }
+    let best = Option<u64>.None
+    if low < times.len() && times[low] - t <= CLOSE { best = .Some(low) }
+    if low > 0 && t - times[low - 1] <= CLOSE && (low == times.len() || t - times[low - 1] < times[low] - t) { best = .Some(low - 1) }
+    best
+}
+
+fn compare(row: Row, lowest: i64, times: Vec<Vec<f64>>, notes: u64) -> Match {
+    let counts: Vec<u64> = Vec.filled(((LAG_MOST - LAG_LEAST) * 30.0).to_u64() + 5, 0)
+    for b in row.bars {
+        let pitch = lowest + b.key.to_i64()
+        if pitch < 0 || pitch > 127 { continue }
+        for t in times[pitch.to_u64()] {
+            let lag = t - b.from
+            if lag >= LAG_LEAST && lag < LAG_MOST { counts[((lag - LAG_LEAST) * 30.0).to_u64()] += 1 }
+        }
+    }
+    let peak: u64 = 1
+    for i in 1..counts.len() - 1 { if counts[i - 1] + counts[i] + counts[i + 1] > counts[peak - 1] + counts[peak] + counts[peak + 1] { peak = i } }
+    let lag = LAG_LEAST + (peak.to_f64() + 0.5) / 30.0
+    // A bar that flickers is there several times, but was heard once.
+    let struck: Set<u64> = Set.new()
+    for b in row.bars {
+        let pitch = lowest + b.key.to_i64()
+        if pitch < 0 || pitch > 127 { continue }
+        if nearest(times[pitch.to_u64()], b.from + lag) is .Some(i) { let _ = struck.insert(pitch.to_u64() * 1_000_000 + i) }
+    }
+    Match { lowest, lag, heard: struck.len().to_f64() / row.bars.len().to_f64(), shown: struck.len().to_f64() / notes.to_f64() }
+}
+
+/// The longest a name written across a narrow bar hides it.
+const NAME_GAP: f64 = 0.17
+
+/// The bars without the gaps a name makes in them. Between two notes there is a gap as well, but there the key
+/// was heard again.
+fn joined_bars(bars: Vec<Bar>, m: Match, times: Vec<Vec<f64>>) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    let last: Vec<i64> = Vec.filled(SLOTS, -1i64)
+    for b in bars {
+        let pitch = m.lowest + b.key.to_i64()
+        let before = last[b.key]
+        if before >= 0 && b.from - out[before.to_u64()].to <= NAME_GAP && (pitch < 0 || pitch > 127 || nearest(times[pitch.to_u64()], b.from + m.lag).is_none()) {
+            out[before.to_u64()].to = b.to
+            continue
+        }
+        last[b.key] = out.len().to_i64()
+        out.push(b)
+    }
+    out
+}
+
+/// The notes as the picture has them, or `None` when it doesn't show them.
+fn Eye.read(e: Eye, notes: Vec<Note>) -> Option<Vec<Note>> {
+    let best = Match {}
+    let row = Row { board: 0, line: 0, far: 0 }
+    let times = times_of(notes)
+    for r in 0..e.rows.len() {
+        let n = e.rows[r].bars.len()
+        if n < 10 || n > notes.len() * 4 { continue }
+        // The board's first slot is some C. Which one, the sound tells.
+        for octave in 0..9i64 {
+            let m = compare(e.rows[r], octave * 12, times, notes.len())
+            if m.both() < 0.3 { continue }
+            let whole = Row { board: 0, line: 0, far: 0, bars: joined_bars(e.rows[r].bars, m, times) }
+            m = compare(whole, octave * 12, times, notes.len())
+            if m.both() > best.both() { best = m; row = whole }
+        }
+    }
+    if best.heard < 0.75 || best.shown < 0.25 { return .None }
+    .Some(row.notes(best, notes))
+}
+
+/// The bars of a row as notes, each at the time it was heard.
+fn Row.notes(r: Row, m: Match, heard: Vec<Note>) -> Vec<Note> {
+    let times = times_of(heard)
+    let forces: Vec<Vec<f64>> = [[] for _ in 0..128u64]
+    for n in heard { forces[n.pitch].push(n.force) }
+    let sure: Vec<bool> = []
+    let first: f64 = 1.0e9
+    let last: f64 = -1.0e9
+    for b in r.bars {
+        let pitch = m.lowest + b.key.to_i64()
+        let known = pitch >= 0 && pitch < 128 && nearest(times[pitch.to_u64()], b.from + m.lag).is_some()
+        if known { first = first.min(b.from + m.lag); last = last.max(b.from + m.lag) }
+        sure.push(known)
+    }
+    let out: Vec<Note> = []
+    let from: Vec<Bar> = []
+    let struck: Map<u64, u64> = Map.new()
+    for i in 0..r.bars.len() {
+        let b = r.bars[i]
+        let pitch = m.lowest + b.key.to_i64()
+        if pitch < LOWEST.to_i64() || pitch >= (LOWEST + KEYS).to_i64() { continue }
+        let p = pitch.to_u64()
+        let at = b.from + m.lag
+        let end = (b.to + m.lag).max(at + 0.05)
+        let force = 0.5
+        if nearest(times[p], at) is .Some(k) {
+            at = times[p][k]
+            force = forces[p][k]
+            if struck.lookup(p * 1_000_000 + k) is .Some(o) { out[o].end = out[o].end.max(end); continue }
+            struck.insert(p * 1_000_000 + k, out.len())
+        }
+        else {
+            // A title, or the picture changing altogether, isn't music.
+            let together: u64 = 0
+            for j in 0..r.bars.len() { if !sure[j] && (r.bars[j].from - b.from).abs() < 0.02 { together += 1 } }
+            if b.to - b.from < 0.06 || together > 5 || at < first - 1.0 || at > last + 1.0 { continue }
+        }
+        // Two bars with no gap to be seen between them are one bar, but were heard as two notes.
+        let start = at
+        for k in 0..times[p].len() {
+            let again = times[p][k]
+            if again <= start + 0.12 || again >= end - 0.04 || forces[p][k] < force * 0.75 { continue }
+            out.push(Note { at: start, end: again - 0.02, pitch: p, force })
+            from.push(b)
+            start = again
+        }
+        out.push(Note { at: start, end, pitch: p, force })
+        from.push(b)
+    }
+    if !tell_hands(mut out, from) { by_time(mut out); share_out(mut out) }
+    by_time(mut out)
+    out
+}
+
+/// Where a color is on the wheel, from 0 to 6, or `None` for a gray.
+fn hue(b: Bar) -> Option<f64> {
+    let (r, g, u) = (b.red.to_f64(), b.green.to_f64(), b.blue.to_f64())
+    let most = r.max(g).max(u)
+    let range = most - r.min(g).min(u)
+    if range < 30.0 { return .None }
+    .Some(if most == r { ((g - u) / range + 6.0) % 6.0 } else if most == g { (u - r) / range + 2.0 } else { (r - g) / range + 4.0 })
+}
+
+fn around(a: f64, b: f64) -> f64 { let d = (a - b).abs(); d.min(6.0 - d) }
+
+/// How many of the notes have about this hue.
+fn near(hues: Vec<Option<f64>>, h: f64) -> u64 {
+    let n: u64 = 0
+    for x in hues { if x is .Some(y) && around(h, y) < 0.35 { n += 1 } }
+    n
+}
+
+/// Most tutorials color the hands. Says whether this one does, with the lower color for the left.
+fn tell_hands(mut notes: Vec<Note>, bars: Vec<Bar>) -> bool {
+    let hues: Vec<Option<f64>> = [hue(b) for b in bars]
+    // The two hues that most notes are near to.
+    let one = Option<f64>.None
+    let two = Option<f64>.None
+    let (most, second) = (0u64, 0u64)
+    for i in 0..60u64 { let h = i.to_f64() / 10.0; let n = near(hues, h); if n > most { most = n; one = .Some(h) } }
+    let .Some(a) = one else { return false }
+    for i in 0..60u64 { let h = i.to_f64() / 10.0; if around(h, a) < 0.75 { continue }; let n = near(hues, h); if n > second { second = n; two = .Some(h) } }
+    let .Some(b) = two else { return false }
+    if (most + second) * 10 < notes.len() * 8 || second * 20 < notes.len() { return false }
+    let (sum_a, sum_b, n_a, n_b) = (0u64, 0u64, 0u64, 0u64)
+    for i in 0..notes.len() {
+        if hues[i] is .Some(h) { if around(h, a) < around(h, b) { sum_a += notes[i].pitch; n_a += 1 } else { sum_b += notes[i].pitch; n_b += 1 } }
+    }
+    if n_a == 0 || n_b == 0 { return false }
+    let (mean_a, mean_b) = (sum_a.to_f64() / n_a.to_f64(), sum_b.to_f64() / n_b.to_f64())
+    // Colors that go by something else are as high as each other.
+    if (mean_a - mean_b).abs() < 5.0 { return false }
+    for i in 0..notes.len() {
+        notes[i].left = if hues[i] is .Some(h) { (around(h, a) < around(h, b)) == (mean_a < mean_b) } else { notes[i].pitch.to_f64() < (mean_a + mean_b) / 2.0 }
+    }
+    true
+}
+
+/// What is there when nothing plays: the middle of many pictures, for each color of each point.
+fn at_rest(stills: Vec<Vec<u8>>, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(size, 0u8)
+    let few: Vec<u8> = []
+    for i in 0..size {
+        few.clear()
+        for s in stills { few.push(s[i]) }
+        few.sort()
+        out[i] = few[few.len() / 2]
+    }
+    out
+}
+
+/// Enough pictures to tell what is there at rest from what passes.
+const STILLS: u64 = 60
+
+/// Pictures from all over a video. How long it is shows only at its end, so when there are too many every other
+/// one goes.
+fn stills_of(sight: u64, size: u64) -> Vec<Vec<u8>> needs { Ear } {
+    let picture: Vec<u8> = Vec.filled(size, 0u8)
+    let out: Vec<Vec<u8>> = []
+    let gap: f64 = 1.0
+    let next: f64 = 0.0
+    loop {
+        let t = Ear.sight_next(sight, mut picture)
+        if t < 0.0 { break }
+        if t < next { continue }
+        next = t + gap
+        out.push(picture.clone())
+        if out.len() < STILLS { continue }
+        let half: Vec<Vec<u8>> = []
+        for i in 0..out.len() { if i % 2 == 0 { half.push(std.mem.take(mut out[i])) } }
+        out = move half
+        gap *= 2.0
+    }
+    out
+}
+
+fn look_at(path: str, notes: Vec<Note>) -> Option<Vec<Note>> needs { Net, Ear } {
+    let height: u64 = 0
+    let first = Ear.sight_open(path, mut height)
+    if first == 0 { return .None }
+    defer Net.fetch_free(first)
+    let size = height * WIDE_PICTURE * 4
+    let stills = stills_of(first, size)
+    if stills.len() < 5 { return .None }
+    let e = Eye.open(at_rest(stills, size), height)
+    if e.boards.is_empty() { return .None }
+    let sight = Ear.sight_open(path, mut height)
+    if sight == 0 { return .None }
+    defer Net.fetch_free(sight)
+    let picture: Vec<u8> = Vec.filled(size, 0u8)
+    loop {
+        let t = Ear.sight_next(sight, mut picture)
+        if t < 0.0 { break }
+        e.see(picture, t)
+    }
+    e.read(notes)
+}
+
+fn paint(mut p: [u8], x0: f64, x1: f64, y0: f64, y1: f64, color: [u8; 3]) {
+    for y in y0.max(0.0).to_u64()..y1.max(0.0).min(240.0).to_u64() {
+        for x in x0.max(0.0).to_u64()..x1.max(0.0).min(640.0).to_u64() {
+            let i = (y * 640 + x) * 4
+            p[i] = color[2]
+            p[i + 1] = color[1]
+            p[i + 2] = color[0]
+        }
+    }
+}
+
+fn drawn_at(pitch: u64) -> f64 { 10.0 + ((pitch / 12).to_f64() * 7.0 - 28.0 + MIDDLES[pitch % 12]) * 20.0 }
+
+/// A tutorial as somebody could draw it: a dark ground, a keyboard under it, and bars that fall on it at 100 lines
+/// a second, blue for the left hand and orange for the right.
+fn draw_tutorial(mut picture: [u8], notes: Vec<Note>, t: f64) {
+    for i in 0..picture.len() { picture[i] = 20u8 }
+    for black in [false, true] { for p in 47..103u64 { if is_black(p) == black {
+        let w = if black { 6.0 } else { 9.5 }
+        paint(mut picture, drawn_at(p) - w, drawn_at(p) + w, 160.0, if black { 200.0 } else { 240.0 }, if black { [10u8, 10u8, 10u8] } else { [240u8, 240u8, 240u8] })
+    } } }
+    for n in notes {
+        let w = if is_black(n.pitch) { 6.0 } else { 9.5 }
+        let (y0, y1) = (160.0 - (n.end - t) * 100.0, 160.0 - (n.at - t) * 100.0)
+        if y1 > 0.0 && y0 < 160.0 { paint(mut picture, drawn_at(n.pitch) - w, drawn_at(n.pitch) + w, y0, y1.min(160.0), if n.left { [80u8, 160u8, 250u8] } else { [250u8, 160u8, 60u8] }) }
+    }
+}
+
+test "a tutorial's picture gives its own notes and hands, without what only sounds along" {
+    let shown: Vec<Note> = []
+    for i in 0..24u64 {
+        let t = 2.0 + i.to_f64() * 0.4
+        shown.push(Note { at: t, end: t + 0.35, pitch: [72u64, 74, 75, 78, 79][i % 5] })
+        // The left hand goes over the right at times.
+        if i % 2 == 0 { shown.push(Note { at: t, end: t + 0.7, pitch: if i == 12 { 84 } else { [49u64, 52, 56][i % 3] }, left: true }) }
+    }
+    by_time(mut shown)
+    let heard: Vec<Note> = [Note { at: n.at + 0.02, end: n.end, pitch: n.pitch, force: 0.5, left: false } for n in shown]
+    for i in 0..20u64 { heard.push(Note { at: 2.1 + i.to_f64() * 0.45, end: 3.0, pitch: 60 + i % 4 }) }
+    by_time(mut heard)
+    let blank: Vec<u8> = Vec.filled(640 * 240 * 4, 0u8)
+    draw_tutorial(mut blank, [], 0.0)
+    let e = Eye.open(blank.clone(), 240)
+    assert (e.boards[0].white - 20.0).abs() < 0.1 && (e.boards[0].c - 10.0).abs() < 1.5
+    for f in 0..390u64 { draw_tutorial(mut blank, shown, f.to_f64() / 30.0); e.see(blank, f.to_f64() / 30.0) }
+    let .Some(read) = e.read(heard) else { assert false; return }
+    assert [(n.pitch, n.left) for n in read] == [(n.pitch, n.left) for n in shown]
+    for i in 0..read.len() { assert (read[i].at - shown[i].at - 0.02).abs() < 0.001 }
+    // The same picture under other music shows nothing of it.
+    assert e.read([Note { at: 1.0 + i.to_f64() * 0.37, end: 2.0, pitch: 50 + i * 7 % 30 } for i in 0..40u64]).is_none()
+}

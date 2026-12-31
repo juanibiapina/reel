@@ -469,6 +469,7 @@ fn hear(mut s: App, mut r: ui.app.Runner<Win, Msg>, move item: News) needs { Av,
             for i in 0..s.beside.comments.len() { if !comment.is_empty() && s.beside.comments[i].id == comment { s.beside.comments[i].liked = !s.beside.comments[i].liked } }
             if move then is .Some(job) { s.jobs.push(move job) }
         }
+        .Sheet { .. } | .NoSheet { .. } => {}
         .NoLibrary { trouble } => {
             s.reading = false
             s.library_ns = 0
@@ -614,11 +615,12 @@ fn window(jobs: std.sync.Channel<Job>, quiet: std.sync.Channel<Job>, asks: std.s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, Av, Net } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost, Av, Net, Ear } {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "--preview" { return preview(args[1], args[2]) }
         if args.len() == 2 && args[0] == "--parse" { return parse_file(args[1]) }
         if args.len() == 3 && args[0] == "--save" { return save_answer(args[1], args[2]) }
+        if args.len() == 2 && args[0] == "--notes" { return print_notes(args[1], std.sys.Env.var("HOME") ?? "", std.sys.Env.var("SHELL") ?? "/bin/zsh") }
         if args.len() > 0 { return command(args) }
         // One window is enough: a second launch leaves the first in charge.
         if ask(["status"]) is .Some(_) { return 0 }
