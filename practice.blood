@@ -17,8 +17,9 @@ const EARLY: f64 = 0.45
 /// The video goes on this long into a chord before it stops, silently, so being a little late doesn't make it
 /// stutter. It also shows the keys lit, and on going on the notes aren't struck a second time.
 const LATE: f64 = 0.1
-/// How long before a chord the video goes silent. It takes the page some hundredths of a second.
-const HUSH: f64 = 0.04
+/// How long before a chord the video goes silent, on top of what the speakers take. The page's clock moves in
+/// steps of a few hundredths of a second, and WebKit has some sound under way that keeps its volume.
+const HUSH: f64 = 0.15
 /// A seek takes a moment to show in what the page says.
 const SEEK_NS: u64 = 700_000_000
 
@@ -36,6 +37,8 @@ struct Practice {
     /// The piano plugged in, and when that was last looked at.
     piano: str = ""
     piano_ns: u64 = 0
+    /// How long the speakers take, in seconds. Looked at along with the piano, as headphones come and go too.
+    delay: f64 = 0.0
     hands: Hands = .Both
     /// In hundredths of the video's own speed.
     pace: u64 = 100
@@ -102,7 +105,7 @@ fn Practice.hold(p: Practice, now: f64) -> f64 {
 }
 
 /// From where on the video is silent when it stops at `hold`: before the chord that is still to be played.
-fn Practice.hush(p: Practice, hold: f64) -> f64 { if p.at < p.chords.len() { hold.min(p.chords[p.at].at - HUSH) } else { hold } }
+fn Practice.hush(p: Practice, hold: f64) -> f64 { if p.at < p.chords.len() { hold.min(p.chords[p.at].at - HUSH - p.delay) } else { hold } }
 
 /// A key goes down while the video is at `now`.
 fn Practice.strike(mut p: Practice, pitch: u64, now: f64) -> Touch {
@@ -149,7 +152,7 @@ fn App.practicing(s: App) -> bool { s.practice.on && s.watching() && !s.play.ove
 fn App.fresh_practice(s: App, on: bool) -> Practice {
     let p = s.practice
     Practice {
-        on, hands: p.hands, pace: p.pace, quiet: p.quiet, piano: p.piano.clone()
+        on, hands: p.hands, pace: p.pace, quiet: p.quiet, piano: p.piano.clone(), delay: p.delay
         slide: ui.motion.Track.rest(if on { 1.0 } else { 0.0 })
         told_hold: p.told_hold, told_pace: p.told_pace, told_quiet: p.told_quiet
     }
@@ -233,6 +236,7 @@ fn App.follow_practice(mut s: App) needs { Av } {
     let on = s.practicing()
     if s.practice.on && std.perf.now_ns() - s.practice.piano_ns > 1_000_000_000 {
         s.practice.piano_ns = std.perf.now_ns()
+        s.practice.delay = Av.sound_delay()
         let raw: [u8; 256] = [0u8; 256]
         let n = Av.midi_name(mut raw)
         let piano = std.text.from_utf8_slice(raw[0..std.num.min(n, 256)]) catch { std.Malformed { .. } => "" }
@@ -387,6 +391,9 @@ test "the video stops at a chord until all of it is struck, and then goes to the
     provide { Av } {
         let s = practice_app()
         assert s.practice.hold(10.0) == 11.0 + LATE && s.practice.hush(11.0 + LATE) == 11.0 - HUSH
+        // Headphones without a wire need the silence sooner.
+        s.practice.delay = 0.2
+        assert s.practice.hush(11.0 + LATE) == 11.0 - HUSH - 0.2
         s.play.time = 11.1
         s.touch(128 + 48)
         assert s.practice.hold(11.1) == 11.0 + LATE && s.practice.says(true) == "Play E4"

@@ -33,6 +33,7 @@ extern service Av {
     fn cursor_hidden(hidden: u64) = "reel_cursor_hidden"
     fn midi_open() = "reel_midi_open"
     fn midi_next() -> u64 = "reel_midi_next"
+    fn sound_delay() -> f64 = "reel_sound_delay"
     fn midi_name(mut out: [u8]) -> u64 = "reel_midi_name"
 }
 
