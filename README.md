@@ -12,7 +12,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
 - **Account:** reel is for one signed in person. You sign in once, on Google's own page, and the player, the lists and the comments all use that login. It stays in reel's own WebKit store, apart from your browsers. When Google wants a new sign in, the lists show a button for it. `reel signout` forgets it.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
-- **No ads:** the page asks for every video without advertisements, and sponsored videos are left out of the lists.
+- **No ads:** advertisements are taken out of what YouTube sends the player, which can leave a wait of a few seconds before a video, and sponsored videos are left out of the lists.
 - **Goes on where you stopped:** each video starts where this Mac left it, or else where your account says another device did.
 - **Opens the way you left it:** the same page, with the way back from it, and the same video at its place, playing or paused, in the window or in the bar.
 - **Look around while it plays:** the button in the corner, or going to any page, shrinks the video to a bar under the lists, where it plays on. Click the bar to return to it. After 5 seconds there it streams at 480p or less. Back in the window the best quality returns within a minute, and the sound plays on through both changes.

@@ -2,11 +2,10 @@
   if (location.host !== 'www.youtube.com') return;
   // Advertisements come as fields of the player's answer. Without them the player has none to show.
   const ads = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
-  let asked = 0, held = false, again = 0, seen = false, settled = false, moves = 0, moved_at = 0, captioned = false, loaded_at = 0, first;
+  let again = 0, seen = false, settled = false, moves = 0, moved_at = 0, captioned = false, loaded_at = 0, first;
   const strip = (o) => {
     if (!o || typeof o !== 'object') return o;
     if (Array.isArray(o)) { o.forEach(strip); return o; }
-    if (asked && 'adSlots' in o) held = true;
     for (const k of ads) delete o[k];
     if (o.playerResponse) strip(o.playerResponse);
     return o;
@@ -15,13 +14,13 @@
   JSON.parse = function (...a) { return strip(parse.apply(this, a)); };
   const json = Response.prototype.json;
   Response.prototype.json = async function () { return strip(await json.call(this)); };
-  // Taking an advertisement out isn't enough: YouTube then holds the video back for as long as the
-  // advertisement would have run. So ask for the video without any. The answer that comes with the
-  // page was made before anyone could ask, so the player is told to load the video once more.
+  // With an advertisement taken out, YouTube can hold the video back for as long as it would have run. So
+  // what the player asks for itself, it asks for without any. The answer that comes with the page can't be
+  // asked for that way, and may come with a wait of about five seconds.
   const stringify = JSON.stringify;
   JSON.stringify = function (o, ...rest) {
     const playing = o && o.playbackContext && o.playbackContext.contentPlaybackContext;
-    if (playing) { playing.isInlinePlaybackNoAd = true; asked++; }
+    if (playing) playing.isInlinePlaybackNoAd = true;
     return stringify.call(this, o, ...rest);
   };
   Object.defineProperty(window, 'ytInitialPlayerResponse', { configurable: true, get: () => first, set: (v) => { first = strip(v); } });
@@ -102,14 +101,13 @@
   const tick = (event) => {
     const p = player(), v = video();
     if (!p || !v) return;
-    if (!reel.loaded && p.loadVideoById && start.id) { reel.loaded = true; loaded_at = performance.now(); p.loadVideoById(start.id, start.at || 0); return; }
-    // An answer with a slot for an advertisement comes with a wait of about five seconds. YouTube
-    // decides anew each time, so asking again is quicker than waiting.
-    // The same goes for a video of which nothing has come after a few seconds.
+    loaded_at = loaded_at || performance.now();
+    // The video plays from the answer that comes with the page. YouTube refuses the player (403) when it asks
+    // for the video as the page opens, and then nothing plays at all. So it only asks when nothing has come
+    // long after any wait for an advertisement would be over.
     const waited = performance.now() - loaded_at;
     if (v.readyState >= 2) seen = true;
-    if (!seen && (held || waited > 4000) && again < 6) {
-      held = false;
+    if (!seen && waited > 10000 && again < 3 && p.loadVideoById) {
       moves = 0;
       again++;
       loaded_at = performance.now();
@@ -168,7 +166,7 @@
     if (!ad && p.setPlaybackRate && v.playbackRate !== reel.pace) p.setPlaybackRate(reel.pace);
     const waits = reel.held && reel.want;
     say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused && !waits, held: waits, pace: v.playbackRate, ended: over(p, v), ready: v.readyState,
-      w: v.videoWidth, h: v.videoHeight, ad, skipped, asked, n: start.n, again, status: s.status || '', reason: s.reason || '',
+      w: v.videoWidth, h: v.videoHeight, ad, skipped, n: start.n, again, status: s.status || '', reason: s.reason || '',
       id: (p.getVideoData && p.getVideoData().video_id) || '', title: (p.getVideoData && p.getVideoData().title) || '', author: (p.getVideoData && p.getVideoData().author) || '',
       frames: v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0,
       quality: (p.getPlaybackQuality && p.getPlaybackQuality()) || '' });
