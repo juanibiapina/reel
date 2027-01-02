@@ -67,7 +67,7 @@ Open the address in Chrome on the phone and choose *Install app* in its menu. Re
 
 ## Build
 
-Needs Blood and the Xcode Command Line Tools. The Related tab also needs pi, signed in. The piano's notes need yt-dlp, and `./app.sh` makes the network that hears them with uv, the first time only.
+Needs Blood and the Xcode Command Line Tools, 16.3 or later. The Related tab also needs pi, signed in. The piano's notes need yt-dlp, and `./app.sh` makes the network that hears them with uv, the first time only.
 
 ```sh
 blood test
