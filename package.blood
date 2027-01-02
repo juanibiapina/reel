@@ -18,5 +18,5 @@ Package {
             frameworks: ["AppKit", "AudioToolbox", "AVFoundation", "CoreMedia", "CoreMIDI", "CoreML", "CoreVideo", "QuartzCore", "WebKit"]
         }
     }
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
 }
