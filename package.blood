@@ -12,11 +12,14 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["reel_*"]
-        macos: Link {
-            c_sources: ["mac/host.m", "mac/piano.m", "mac/web.m"]
-            c_flags: ["-std=gnu23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "AudioToolbox", "AVFoundation", "CoreMedia", "CoreMIDI", "CoreML", "CoreVideo", "QuartzCore", "WebKit"]
-        }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["mac/host.m", "mac/piano.m", "mac/web.m"]
+                c_flags: ["-std=gnu23", "-fobjc-arc", "-Wall", "-Wextra"]
+                frameworks: ["AppKit", "AudioToolbox", "AVFoundation", "CoreMedia", "CoreMIDI", "CoreML", "CoreVideo", "QuartzCore", "WebKit"]
+            }
+        ]
     }
     toolchain: "0.0.30"
 }
