@@ -15,6 +15,10 @@ extern service Av {
     fn state(mut out: [f64]) = "reel_state"
     fn words(which: u64, mut out: [u8]) -> u64 = "reel_words"
     fn surface(cover: u64, x: f64, y: f64, w: f64, h: f64) = "reel_surface"
+    /// Shows part of a picture above the video, or of a coarser one until that is there. `spots` has x, y, width
+    /// and height three times: of the part in each picture, and of its place in the window.
+    fn glimpse(sharp: [u8], coarse: [u8], spots: [f64]) = "reel_glimpse"
+    fn glimpse_off() = "reel_glimpse_off"
     /// Reads the login of YouTube's page, and keeps up with it from then on. 1 when there is one.
     fn login() -> u64 = "reel_login"
     fn web_signin() -> u64 = "reel_web_signin"
@@ -82,9 +86,9 @@ fn Playback.ask(mut p: Playback, on: bool) needs { Av } {
     Av.play(if on { 1 } else { 0 })
 }
 
-/// 0 the title, 1 the channel, 2 why YouTube won't play it.
+/// 0 the title, 1 the channel, 2 why YouTube won't play it, 3 where the small pictures of its moments are.
 fn page_words(which: u64) -> str needs { Av } {
-    let raw: [u8; 1024] = [0u8; 1024]
+    let raw: [u8; 4096] = [0u8; 4096]
     let n = Av.words(which, mut raw)
-    std.text.from_utf8_slice(raw[0..std.num.min(n, 1024)]) catch { std.Malformed { .. } => "" }
+    std.text.from_utf8_slice(raw[0..std.num.min(n, 4096)]) catch { std.Malformed { .. } => "" }
 }

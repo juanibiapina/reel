@@ -561,6 +561,7 @@ fn App.follow(mut s: App) needs { Av } {
     let covering = s.stage.covering(s.now)
     let at = if covering { s.stage.picture(picture_rect(s), s.play.aspect, s.stage.grow.sample(s.now).x, s.cover_room()) } else { picture_rect(s) }
     Av.surface(if covering { 1 } else { 0 }, at.x.to_f64(), at.y.to_f64(), at.w.to_f64(), at.h.to_f64())
+    s.show_glimpse()
 }
 
 /// Hears one `reel COMMAND` out, does it, and answers.

@@ -10,6 +10,7 @@ YouTube in a quiet window: your account, what's new from your subscriptions, no 
 - **Play along on a piano:** plug in a MIDI piano and press P on any piano video. It stops just before each chord, so you hear nothing of it until you play it, and doesn't stop at all when you play a little ahead. The notes come down to a keyboard under the picture, blue for the left hand and orange for the right. Practice one hand, slow it down, or repeat a part. reel hears the notes in the video's sound, and in a tutorial with falling notes it also reads them and the hands off the picture. It starts after about ten seconds the first time, and at once from then on.
 - **The piano on your phone:** a web app with only the falling notes and the keys, for a phone on the music stand. The piano is plugged into the Mac, which tells the phone of every key. Share a video to it from YouTube, or send the open one from reel, and the song is there about a minute later.
 - **Chapters on the bar:** each has its time and title under the line where there is room, and pointing at the line shows the one there. When YouTube has made no chapters, reel takes them from the times listed in the description.
+- **A look ahead:** point at the line to see a small picture of the video at that moment.
 - **Account:** reel is for one signed in person. You sign in once, on Google's own page, and the player, the lists and the comments all use that login. It stays in reel's own WebKit store, apart from your browsers. When Google wants a new sign in, the lists show a button for it. `reel signout` forgets it.
 - **The real player:** YouTube asks for proof that a player is genuine and signed in, and only its own page can give it. So the page plays, up to 4K, and `mac/page.js` shows nothing of it but the picture.
 - **No ads:** advertisements are taken out of what YouTube sends the player, which can leave a wait of a few seconds before a video, and sponsored videos are left out of the lists.
@@ -98,6 +99,7 @@ reel --notes e4TFD2PfVPw           # the notes the piano in a video plays
 | `practice.blood` | playing along: where the video stops, and the keyboard |
 | `aside.blood` | the bar the video plays on in while you look around |
 | `stage.blood` | full screen |
+| `glimpse.blood` | the small picture over the line: which frame, and where |
 | `youtube.blood` | the lists: YouTube's TV API |
 | `work.blood` | the worker threads |
 | `control.blood`, `settings.blood` | the command and the settings file |

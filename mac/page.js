@@ -167,6 +167,7 @@
     const waits = reel.held && reel.want;
     say({ event: event || '', t: v.currentTime, d: isFinite(v.duration) ? v.duration : 0, paused: v.paused && !waits, held: waits, pace: v.playbackRate, ended: over(p, v), ready: v.readyState,
       w: v.videoWidth, h: v.videoHeight, ad, skipped, n: start.n, again, status: s.status || '', reason: s.reason || '',
+      boards: (r && r.storyboards && r.storyboards.playerStoryboardSpecRenderer || {}).spec || '',
       id: (p.getVideoData && p.getVideoData().video_id) || '', title: (p.getVideoData && p.getVideoData().title) || '', author: (p.getVideoData && p.getVideoData().author) || '',
       frames: v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0,
       quality: (p.getPlaybackQuality && p.getPlaybackQuality()) || '' });

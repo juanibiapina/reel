@@ -297,9 +297,79 @@ void reel_open(const uint8_t *id_, size_t len, double start, uint64_t play) {
     }
 }
 
+// The picture of a moment, above the page. Its sheets are kept decoded, at about 2 MB each.
+static ReelSurface *glimpse;
+static NSCache<NSString *, id> *sheets;
+static bool fetching[2];
+
+// One sheet of each size at a time: a sweep along the line passes dozens. When it is there reel asks again, for
+// wherever the pointer is by then.
+static id sheet(int size, const uint8_t *url_, size_t len) {
+    NSString *url = [[NSString alloc] initWithBytes:url_ length:len encoding:NSUTF8StringEncoding];
+    id known = [sheets objectForKey:url];
+    if (known) return known == NSNull.null ? nil : known;
+    if (fetching[size]) return nil;
+    fetching[size] = true;
+    [[NSURLSession.sharedSession dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+        (void)r; (void)e;
+        id image = nil;
+        CGImageSourceRef source = data ? CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL) : NULL;
+        if (source) {
+            image = CFBridgingRelease(CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCacheImmediately: @YES}));
+            CFRelease(source);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            fetching[size] = false;
+            // One that can't be had isn't asked for again while this video is open.
+            [sheets setObject:image ?: NSNull.null forKey:url];
+            reel_wake();
+        });
+    }] resume];
+    return nil;
+}
+
+void reel_glimpse_off(void) {
+    if (!glimpse || glimpse.hidden) return;
+    glimpse.hidden = YES;
+    glimpse.layer.contents = nil;
+}
+
+void reel_glimpse(const uint8_t *sharp, size_t sharp_len, const uint8_t *coarse, size_t coarse_len, const double *spots, size_t n) {
+    if (n < 12 || !surface.superview) return;
+    @autoreleasepool {
+        if (!glimpse) {
+            sheets = [NSCache new];
+            sheets.countLimit = 24;
+            glimpse = [ReelSurface new];
+            glimpse.wantsLayer = YES;
+            glimpse.hidden = YES;
+            glimpse.layer.cornerRadius = 6;
+            glimpse.layer.masksToBounds = YES;
+            glimpse.layer.borderWidth = 1;
+            glimpse.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.2].CGColor;
+        }
+        const double *s = spots, *at = spots + 8;
+        id from = sheet(0, sharp, sharp_len);
+        if (!from) { from = sheet(1, coarse, coarse_len); s = spots + 4; }
+        id part = from ? CFBridgingRelease(CGImageCreateWithImageInRect((__bridge CGImageRef)from, CGRectMake(s[0], s[1], s[2], s[3]))) : nil;
+        // Until either is there the last one stays, which flickers less than nothing.
+        if (!part && glimpse.hidden) return;
+        NSView *home = surface.superview;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (home.subviews.lastObject != glimpse) [home addSubview:glimpse];
+        glimpse.frame = NSMakeRect(at[0], home.flipped ? at[1] : home.bounds.size.height - at[1] - at[3], at[2], at[3]);
+        if (part) glimpse.layer.contents = part;
+        glimpse.hidden = NO;
+        [CATransaction commit];
+    }
+}
+
 void reel_close(void) {
     @autoreleasepool {
         if (!page) return;
+        reel_glimpse_off();
+        [sheets removeAllObjects];
         wanted = nil;
         heard = nil;
         pictured = over = stopped = false;
@@ -388,10 +458,10 @@ uint64_t reel_web_check(void) {
     return ask_person(@"Sign in check from Google", [@"https://www.youtube.com/watch?v=" stringByAppendingString:wanted], YES);
 }
 
-// 0 the title, 1 the channel, 2 why YouTube won't play it. Returns the length, cut to fit.
+// 0 the title, 1 the channel, 2 why YouTube won't play it, 3 where its moments' pictures are. Returns the length, cut to fit.
 uint64_t reel_words(uint64_t which, uint8_t *out, size_t n) {
     @autoreleasepool {
-        NSString *s = heard[which == 0 ? @"title" : which == 1 ? @"author" : @"reason"] ?: @"";
+        NSString *s = heard[@[@"title", @"author", @"reason", @"boards"][which]] ?: @"";
         NSUInteger used = 0;
         [s getBytes:out maxLength:n usedLength:&used encoding:NSUTF8StringEncoding options:0 range:NSMakeRange(0, s.length) remainingRange:NULL];
         return used;

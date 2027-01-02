@@ -1,0 +1,94 @@
+/// A small picture of the moment the pointer is at on the bar's line. YouTube keeps these as sheets of many
+/// frames, in a few sizes. They are shown by `mac/web.m`, as the video's page lies on top of all that reel draws.
+namespace reel
+
+const GLIMPSE: Rect = Rect { w: 192.0, h: 108.0 }
+const GLIMPSE_GAP: f32 = 6.0
+
+/// One size of a video's frames, and how they are laid out on its sheets.
+@derive(Eq, Show)
+struct Sheets { url: str, w: u64, h: u64, count: u64, across: u64, down: u64, every_ms: u64 }
+
+/// A frame: its sheet, and its place on that in pixels from the top left.
+@derive(Eq, Show)
+struct Frame { sheet: str, x: u64, y: u64, w: u64, h: u64 }
+
+/// Reads `address|size|size…`, smallest first. A size is
+/// `width#height#frames#across#down#milliseconds between#name#signature`.
+fn boards_in(spec: str) -> Vec<Sheets> {
+    let parts = spec.split("|")
+    let out: Vec<Sheets> = []
+    for i in 1..parts.len() {
+        let f = parts[i].split("#")
+        if f.len() < 8 { continue }
+        let n: Vec<u64> = []
+        for k in 0..6u64 { n.push(std.num.parse_u64(f[k]) catch { _ => 0 }) }
+        if n[0] == 0 || n[1] == 0 || n[2] == 0 || n[3] == 0 || n[4] == 0 { continue }
+        let url = parts[0].replace(r"$L", "${i - 1}").replace(r"$N", f[6])
+        out.push(Sheets { url: "${url}&sigh=${f[7]}", w: n[0], h: n[1], count: n[2], across: n[3], down: n[4], every_ms: n[5] })
+    }
+    out
+}
+
+/// The frame at `t`. Without a time between them, the frames are spread over the whole video.
+fn Sheets.frame(b: Sheets, t: f64, duration: f64) -> Frame {
+    let i = if b.every_ms > 0 { (t * 1000.0 / b.every_ms.to_f64()).to_u64() } else if duration > 0.0 { (t / duration * b.count.to_f64()).to_u64() } else { 0 }
+    i = std.num.min(i, b.count - 1)
+    let on = i % (b.across * b.down)
+    Frame { sheet: b.url.replace(r"$M", "${i / (b.across * b.down)}"), x: on % b.across * b.w, y: on / b.across * b.h, w: b.w, h: b.h }
+}
+
+/// The sharpest frame, and a coarse one to show until it is there: its sheets hold many more, so few are needed.
+/// The very smallest size has only a hundred frames for the whole video, which in a long one are minutes apart.
+fn frames_at(spec: str, t: f64, duration: f64) -> Option<(Frame, Frame)> {
+    let boards = boards_in(spec)
+    if boards.is_empty() { return .None }
+    let coarse = 0
+    for i in 0..boards.len() { if boards[coarse].every_ms == 0 && boards[i].every_ms > 0 { coarse = i } }
+    .Some((boards[boards.len() - 1].frame(t, duration), boards[coarse].frame(t, duration)))
+}
+
+/// Above the line, in the middle over the pointer where the window has room for that.
+fn glimpse_place(size: Rect, part: f64, aspect: f32) -> Rect {
+    let r = GLIMPSE.fit(aspect)
+    let x = LINE_X + line_width(size.w) * part.to_f32() - r.w * 0.5
+    Rect { x: x.min(size.w - r.w - GLIMPSE_GAP).max(GLIMPSE_GAP), y: size.h - BAR - GLIMPSE_GAP - r.h, w: r.w, h: r.h }
+}
+
+fn App.show_glimpse(s: App) needs { Av } {
+    if s.peek is .Some(part) && s.watching() && !s.stage.covering(s.now) && s.play.duration > 0.0 {
+        if frames_at(page_words(3), s.play.duration * part, s.play.duration) is .Some((sharp, coarse)) {
+            let r = glimpse_place(s.size, part, sharp.w.to_f32() / sharp.h.to_f32())
+            Av.glimpse(sharp.sheet, coarse.sheet, [
+                sharp.x.to_f64(), sharp.y.to_f64(), sharp.w.to_f64(), sharp.h.to_f64()
+                coarse.x.to_f64(), coarse.y.to_f64(), coarse.w.to_f64(), coarse.h.to_f64()
+                r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64()
+            ])
+            return
+        }
+    }
+    Av.glimpse_off()
+}
+
+test "a moment's frame is found on its sheet" {
+    let spec = r"https://i/L$L/$N.jpg?sqp=a|48#27#100#10#10#0#default#rs$A|80#45#358#10#10#10000#M$M#rs$B|320#180#358#3#3#10000#M$M#rs$C"
+    let .Some((sharp, coarse)) = frames_at(spec, 1234.0, 3567.0) else { assert false; return }
+    assert sharp == Frame { sheet: r"https://i/L2/M13.jpg?sqp=a&sigh=rs$C", x: 0, y: 360, w: 320, h: 180 }
+    assert coarse == Frame { sheet: r"https://i/L1/M1.jpg?sqp=a&sigh=rs$B", x: 240, y: 90, w: 80, h: 45 }
+    // The end of the video is the last frame, and not one past it.
+    assert boards_in(spec)[2].frame(3600.0, 3567.0) == boards_in(spec)[2].frame(3571.0, 3567.0)
+    assert boards_in(spec)[0].frame(1783.5, 3567.0) == Frame { sheet: r"https://i/L0/default.jpg?sqp=a&sigh=rs$A", x: 0, y: 135, w: 48, h: 27 }
+    assert frames_at("", 1.0, 10.0).is_none() && frames_at("https://i|1#2|0#0#0#0#0#0#a#b", 1.0, 10.0).is_none()
+}
+
+test "the picture stays over the pointer and inside the window" {
+    let size = Rect { w: 1120.0, h: 700.0 }
+    let middle = glimpse_place(size, 0.5, 16.0 / 9.0)
+    assert (middle.x + middle.w * 0.5 - 512.0).abs() < 0.01 && middle.y + middle.h < size.h - BAR
+    for w in [400.0f32, 1120.0] {
+        for part in [0.0f64, 1.0] {
+            let r = glimpse_place(Rect { w, h: 700.0 }, part, 16.0 / 9.0)
+            assert r.x >= 0.0 && r.x + r.w <= w
+        }
+    }
+}

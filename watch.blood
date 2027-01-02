@@ -4,6 +4,11 @@ namespace reel
 
 const BAR: f32 = 48.0
 const SCRUB_PAD: f32 = 20.0
+/// Where the line starts: after a button, a time and their gaps.
+const LINE_X: f32 = SCRUB_PAD - 8.0 + 36.0 + 12.0 + 56.0 + 12.0
+
+/// What the row leaves for the line: four buttons, two times and the six gaps are beside it.
+fn line_width(w: f32) -> f32 { (w - 2.0 * (SCRUB_PAD - 8.0) - (4.0 * 36.0 + 2.0 * 56.0 + 6.0 * 12.0)).max(40.0) }
 
 fn ink(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffff, alpha) }
 
@@ -139,15 +144,13 @@ fn scrubber(mut v: ui.View<Msg>, p: Playback, chapters: Vec<Chapter>, peek: Opti
 
 fn bar(mut v: ui.View<Msg>, s: App) {
     let digits = v.style(ui.Style { color: .Some(ink(0.6)), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) })
-    // Everything on the row but the scrubber: four buttons, two times and the six gaps.
-    let rest: f32 = 4.0 * 36.0 + 2.0 * 56.0 + 6.0 * 12.0
     v.stack("bar", at(Rect { y: s.size.h - BAR })) { mut v =>
         v.row("row", ui.Box { h: .Fixed(BAR), align: .Center, gap: 12.0, pad: ui.Insets.xy(SCRUB_PAD - 8.0, 0.0) }) { mut v =>
             let on = s.play.playing
             let over = s.play.over
             icon_button(mut v, "play", if over { "Play again" } else if on { "Pause" } else { "Play" }, if over { "arrow.counterclockwise" } else if on { "pause.fill" } else { "play.fill" }, .TogglePlay)
             v.text_box("time", clock(s.play.time), .Fixed(56.0), .Hug, digits)
-            scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, s.peek, (s.size.w - 2.0 * (SCRUB_PAD - 8.0) - rest).max(40.0))
+            scrubber(mut v, s.play, if s.beside.details is .Some(d) { d.chapters.clone() } else { [] }, s.peek, line_width(s.size.w))
             v.text_box("length", clock(s.play.duration), .Fixed(56.0), .Hug, digits)
             icon_button(mut v, "piano", if s.practice.on { "Stop playing along" } else { "Play along on a piano" }, if s.practice.on { "pianokeys.inverse" } else { "pianokeys" }, .Piano(!s.practice.on))
             icon_button(mut v, "panel", if s.beside.open { "Hide details and comments" } else { "Details and comments" }, if s.beside.open { "sidebar.trailing" } else { "text.bubble" }, .Panel)
